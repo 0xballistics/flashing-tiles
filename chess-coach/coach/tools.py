@@ -1,19 +1,19 @@
 """What the coach can do. Each tool returns text; ToolError text goes back to the model so it can correct itself."""
 import hashlib
+import re
+import sqlite3
 
 import chess
 
 from . import chesslogic as cl
 from . import opponents as opp
-from .habits import Habit
-from .llm import describe
+from .llm import SAN, describe
+from .store import READ_SECONDS
 
 NOTES_MAX = 8000
-FIRST_NOTES = """# Notes on this player
-
-- Beginner, about 600 Elo by his own estimate. Learning from scratch.
-- Wants long-term, personal coaching. Types to you in a chat panel.
-"""
+ANSWER_MAX = 24000
+FEN = re.compile(r"[1-8pnbrqkPNBRQK]+(?:/[1-8pnbrqkPNBRQK]+){7} [wb] \S+ \S+ \d+ \d+")
+FIRST_NOTES = "# Notes on this player\n"
 
 
 class ToolError(Exception):
@@ -37,12 +37,12 @@ class Toolbox:
         self.sans, self.boards = [], []  # moves and positions the coach has been shown
 
     def remember(self, board, moves=()):
-        self.boards = (self.boards + [board.copy(stack=False)])[-12:]
+        self.boards = (self.boards + [board.copy(stack=False)])[-50:]
         t = board.copy(stack=False)
         for m in moves:
             self.sans.append(t.san(m))
             t.push(m)
-        self.sans = self.sans[-400:]
+        self.sans = self.sans[-2000:]
 
     def me(self):
         return self.ctrl.me if self.ctrl.game else chess.WHITE
@@ -118,26 +118,25 @@ class Toolbox:
         return (f"Last {len(done)} finished games: {won} won, {sum(g['result'] == '1/2-1/2' for g in done)} drawn.\n"
                 + "".join(f"- Against {opp.name(r['opponent'], r['level'], self.ctrl.llm.model)}: {r['won']} won, {r['drawn']} drawn, {r['lost']} lost.\n" for r in p["rivals"])
                 + ("\n".join(rows) or "No game of five or more moves is finished, so there are no rates yet.")
-                + "\nHabits:\n" + ("\n".join("- " + h.text() for h in self.habits()) or "None on record.")
                 + f"\nSuggested focus: {p['focus_label']}.\nPractice: {p['due']} due today, {p['waiting']} scheduled, {p['fixed']} retired.")
 
-    def record(self, theme):
-        """His history with one kind of mistake, and how fast he played this time."""
-        c = self.ctrl
-        h = Habit(c.store, c.game["id"], theme)
-        now = h.here[0]["seconds"] if h.here else None
-        pace = f" This time he took {now:.0f} s; his usual is {h.usual:.0f} s." if h.usual and now is not None else ""
-        return h.text() + pace
-
-    def habits(self):
-        c = self.ctrl
-        if not c.game:
-            return []
-        return [h for h in (Habit(c.store, c.game["id"], t) for t in cl.THEMES) if h.rows]
-
-    def habits_here(self):
-        """The kinds of mistake made in this game, with their history. Small inaccuracies do not count."""
-        return [h for h in self.habits() if any(r["severity"] != "inaccuracy" for r in h.here)]
+    def query_history(self, sql):
+        """Read anything in the record. Moves and positions in the answer count as shown to the coach."""
+        try:
+            names, rows, more = self.ctrl.store.read(sql)
+        except sqlite3.Error as e:
+            raise ToolError(f"{e}. Only a single SELECT on games, moves and mistakes is possible, and it must finish in {READ_SECONDS} seconds.")
+        lines = ["\t".join(names)] + ["\t".join("" if v is None else str(v) for v in r) for r in rows]
+        text = "\n".join(lines)
+        if len(text) > ANSWER_MAX:
+            text, more = text[:ANSWER_MAX].rsplit("\n", 1)[0], True
+        self.sans += SAN.findall(text)
+        for fen in FEN.findall(text)[:40]:
+            try:
+                self.remember(chess.Board(fen))
+            except ValueError:
+                pass
+        return text + ("\n(cut short: narrow the query, or count and group instead)" if more else "") if rows else "No rows."
 
     def find_mistakes(self, theme="", limit=5):
         if theme and theme not in cl.THEMES:

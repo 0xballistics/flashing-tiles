@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from coach import chesslogic as cl
-from coach.agent import Coach
+from coach.agent import RULES, Coach
 from coach.app import create_app
 from coach.budget import Budget
 from coach.engine import Engine
@@ -32,7 +32,7 @@ class FakeLLM(LLM):
         super().__init__()
         self.client, self.answers, self.prompts = object(), list(answers), []
 
-    def call(self, prompt, shape):
+    def call(self, prompt, shape, system=""):
         self.prompts.append(prompt)
         a = self.answers.pop(0) if self.answers else None
         return a(prompt) if callable(a) else a
@@ -358,7 +358,7 @@ def test_coach_uses_tools_and_only_ours(talk):
     assert settle(co)[-1]["text"] == "Look at your knight on g1." and ctrl.marks[0]["square"] == "g1"
     assert all(t["name"].startswith("mcp__chess__") for t in api.bodies[-1]["tools"])
     assert api.heads[-1]["Authorization"] == "Bearer or-key"
-    assert "about 600 Elo" in str(api.bodies[-1]["messages"])  # the notes file was loaded
+    assert "Notes on this player" in str(api.bodies[-1]["messages"])  # the notes file was loaded
     assert co.store.one("SELECT sum(usd) s FROM spend")["s"] > 0
 
 
@@ -370,76 +370,41 @@ def put(ctrl, fen):
     ctrl.game["start_fen"] = fen
 
 
-def past(ctrl, games, theme="hung_piece"):
-    """Earlier games in which the queen was lost this way, played much faster than usual. Then a new game."""
-    for _ in range(games):
-        g = ctrl.game["id"]
-        for ply in range(10):
-            ctrl.store.insert("moves", game_id=g, ply=ply, uci="a2a3", san="a3", by_player=1, seconds=20)
-        ctrl.store.insert("moves", game_id=g, ply=50, uci="d1g4", san="Qg4", by_player=1, seconds=3)
-        ctrl.store.add_mistake(game_id=g, ply=50, fen=HANGS_QUEEN, played="d1g4", best="b1c3", best_line="", fact="x", win_drop=50, theme=theme, severity="blunder", phase="opening")
-        ctrl.new()
-
-
-def test_coach_is_not_even_asked_about_ordinary_play(talk):
-    api, ctrl, co = talk(lambda b, last: [say("Nice move!")])
+def test_coach_sees_every_move_with_the_raw_numbers(talk):
+    api, ctrl, co = talk(lambda b, last: [say("(silent)")])
     ctrl.play("e2e4"); ctrl.reply()
-    ctrl.play("g1f3"); ctrl.reply()
-    ctrl.resign()
-    ctrl.new()
-    assert settle(co) == [] and api.bodies == []
+    assert settle(co) == [] and co.status == "idle" and co.state()["seen"]
+    told = str(api.bodies[-1]["messages"])
+    assert "The player played e4 after" in told and "points of winning chance" in told and "The opponent replied" in told
 
 
-def test_coach_speaks_on_a_mistake_and_knows_it_is_new(talk):
-    api, ctrl, co = talk(lambda b, last: [say("What can take your queen?")])
+def test_coach_can_speak_on_a_mistake(talk):
+    api, ctrl, co = talk(lambda b, last: [say("What can take your queen?")] if "PAUSED" in last else [say("(silent)")])
     put(ctrl, HANGS_QUEEN)
     ctrl.play("d1g4")
     assert [m["text"] for m in settle(co)] == ["What can take your queen?"]
-    assert "PAUSED" in str(api.bodies[-1]["messages"]) and "Not a habit" in str(api.bodies[-1]["messages"])
 
 
-def test_coach_gets_the_habit_behind_a_mistake(talk):
-    api, ctrl, co = talk(lambda b, last: [say("Fourth game like this. Check what attacks a square before you land on it.")])
-    past(ctrl, 3)
-    put(ctrl, HANGS_QUEEN)
-    ctrl.play("d1g4")
-    assert len(settle(co)) == 1
-    told = str(api.bodies[-1]["messages"])
-    for fact in ("in 3 of his last 3 games", "This is a habit", "lost a queen: 4 of 4", "moved the piece onto a square where it could be taken: 4 of 4",
-                 "played in under half his usual time (20 s)", "in the opening: 4 of 4"):
-        assert fact in told, fact
+def test_rules_file_is_what_the_model_is_told(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Hi.")])
+    co.ask("hello")
+    settle(co)
+    told = "".join(b["text"] for b in api.bodies[-1]["system"])
+    assert RULES.read_text().strip() in told and "(silent)" in told
 
 
-def test_coach_warns_once_before_a_habit_repeats(talk):
-    api, ctrl, co = talk(lambda b, last: [say("Look at every piece of yours that can be taken.")])
-    loose = "rnbqkb1r/pppp1ppp/5n2/4p3/4P1Q1/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4"
-    put(ctrl, loose)
-    ctrl.watch("Nf6")
-    assert settle(co) == [] and api.bodies == []      # no record of it yet
-    past(ctrl, 3)
-    put(ctrl, loose)
-    ctrl.watch("Nf6"); ctrl.watch("Nf6")
-    assert len(settle(co)) == 1 and len(api.bodies) == 1
-
-
-def test_a_warning_that_comes_too_late_is_dropped(talk):
+def test_message_about_a_position_that_is_gone_is_offered_again(talk):
     def slow(body, last):
+        if "He did not see your last message" in last:
+            return [say("(silent)")]
         time.sleep(1)
-        return [say("Look at your queen.")]
+        return [say("Look at your knight.")]
     api, ctrl, co = talk(slow)
-    past(ctrl, 3)
-    put(ctrl, "rnbqkb1r/pppp1ppp/5n2/4p3/4P1Q1/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4")
-    ctrl.watch("Nf6")
-    time.sleep(.3)
-    ctrl.play("g4e2")
-    assert settle(co) == [] and len(api.bodies) == 1
-
-
-def test_long_unasked_messages_are_cut_down(talk):
-    api, ctrl, co = talk(lambda b, last: [say("Check what attacks it.")] if "Not shown yet" in last else [say("word " * 80)])
-    put(ctrl, HANGS_QUEEN)
-    ctrl.play("d1g4")
-    assert [m["text"] for m in settle(co)] == ["Check what attacks it."]
+    settle(co)
+    ctrl.play("e2e4"); ctrl.reply()
+    time.sleep(.5)
+    ctrl.play("d2d4"); ctrl.reply()
+    assert settle(co) == [] and "Look at your knight." in str(api.bodies[-1]["messages"][-1])
 
 
 def test_unasked_and_unconfirmed_claims_are_not_shown(talk):
@@ -449,15 +414,32 @@ def test_unasked_and_unconfirmed_claims_are_not_shown(talk):
     assert settle(co) == [] and len(api.bodies) == 2
 
 
-@pytest.mark.parametrize("earlier,shown", [(1, 0), (3, 1)])
-def test_after_a_game_it_speaks_only_about_a_habit(talk, earlier, shown):
-    api, ctrl, co = talk(lambda b, last: [say("Queen safety is the one to work on.")] if "The game ended" in last else [say("(silent)")])
-    past(ctrl, earlier)
-    put(ctrl, HANGS_QUEEN)
-    ctrl.play("d1g4")
-    settle(co)
-    ctrl.resign()
-    assert len(settle(co)) == shown and "The game ended" in str(api.bodies[-1]["messages"])
+def test_coach_can_find_a_rare_pattern_over_many_games(make, tmp_path):
+    """Two slips in every ten games, always when moving within 3 seconds, across 100 games."""
+    c = make()
+    box = Toolbox(c, tmp_path)
+    for g in range(100):
+        i = c.store.insert("games", started=f"2026-01-{g % 28 + 1:02}", ended="x", color="white")
+        for ply in range(0, 40, 2):
+            slip = g % 5 == 0 and ply == 20
+            c.store.insert("moves", game_id=i, ply=ply, fen_before=HANGS_QUEEN, uci="d1g4", san="Qg4", by_player=1, win_drop=40 if slip else 1, seconds=3 if slip else 15)
+    out = box.query_history("SELECT count(DISTINCT game_id) games, max(seconds) slowest FROM moves WHERE by_player=1 AND win_drop>=30")
+    assert out.splitlines() == ["games\tslowest", "20\t3.0"]
+    # what a query shows, the coach may talk about
+    box.query_history("SELECT san, fen_before FROM moves WHERE win_drop>=30 LIMIT 1")
+    assert unsupported("You played Qg4 with your queen on d1.", box.boards, box.sans) == []
+    assert "cut short" in box.query_history("SELECT * FROM moves")
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM moves", "UPDATE games SET result='1-0'", "SELECT * FROM chat", "SELECT * FROM meta", "ATTACH 'x.db' AS x",
+                                 "SELECT 1; DROP TABLE moves", "PRAGMA table_info(games)", "SELECT load_extension('x')", "nonsense",
+                                 "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT count(*) FROM r"])
+def test_history_is_read_only_and_bounded(make, tmp_path, sql):
+    c = make()
+    start = time.time()
+    with pytest.raises(ToolError):
+        Toolbox(c, tmp_path).query_history(sql)
+    assert time.time() - start < 6 and c.store.one("SELECT count(*) n FROM games")["n"] == 1
 
 
 def test_false_claims_are_caught(talk):
@@ -508,6 +490,57 @@ def test_spending_cap(talk):
     monthly = LLM(co.budget)
     monthly.client = object()
     assert monthly.call("x", {}) is None and "limit" in monthly.error
+
+
+# Explaining a mistake ---------------------------------------------------------
+REVIEWED = "2b1kb1N/2pq2p1/1p1p4/3Pp2n/pB6/Q4N2/PPP2PP1/R3R1K1 w - - 0 21"   # Qxa4 loses the queen; Nxe5 looks as if it loses a knight
+
+
+@pytest.fixture
+def mistake(make):
+    c = make()
+    c.teacher = FakeLLM([])
+    mid = c.store.add_mistake(game_id=c.game["id"], ply=40, fen=REVIEWED, played="a3a4", best="f3e5", best_line="21. Nxe5", fact="Your queen on a4 can now be taken.",
+                              win_drop=20, theme="hung_piece", severity="mistake", phase="middlegame")
+    return c, mid
+
+
+def test_model_chooses_among_checked_moves(mistake):
+    c, mid = mistake
+    c.teacher.answers = [{"move": "Nxe5", "why": "Your knight attacks the queen on d7, so Nxd7 is a threat. If dxe5, then Rxe5+ and Bxf8 follow."}]
+    m = c.explain(mid)
+    assert m["better_san"] == "Nxe5" and m["why"].startswith("Your knight")
+    told = c.teacher.prompts[0]
+    assert "threatens Nxd7+, taking the queen on d7" in told and "- Qxa4" not in told
+    c.explain(mid)
+    assert len(c.teacher.prompts) == 1                         # kept, not asked again
+    assert c.review(c.game["id"])["mistakes"][0]["why"] == m["why"]
+    assert c.attempt(mid, "a3a4")["why"] == m["why"]           # practice gives the same reason
+
+
+def test_model_may_prefer_a_simpler_good_move(mistake):
+    c, mid = mistake
+    c.teacher.answers = [lambda p: {"move": next(l for l in p.splitlines() if l.startswith("- ") and "Nxe5:" not in l)[2:].split(":")[0], "why": "It keeps everything safe."}]
+    m = c.explain(mid)
+    assert m["better_san"] != "Nxe5" and m["why"] and m["best"] == "f3e5"
+
+
+@pytest.mark.parametrize("bad", [{"move": "Qxa4", "why": "Takes a pawn."}, {"move": "Nxe5", "why": "Then Qh8 is checkmate."}, {"move": "Nxe5", "why": " "}])
+def test_unusable_explanations_are_retried_then_dropped(mistake, bad):
+    c, mid = mistake
+    c.teacher.answers = [bad, bad]
+    m = c.explain(mid)
+    assert m["better_san"] == "Nxe5" and not m["why"] and len(c.teacher.prompts) == 2
+    c.teacher.answers = [bad, {"move": "Nxe5", "why": "It attacks the queen on d7."}]
+    assert c.explain(mid)["why"]
+
+
+def test_mate_in_one_still_pauses_the_game(make):
+    c = make(fen="rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2")
+    c.play("g2g4")
+    assert c.phase() == "decide" and c.feedback["theme"] == "allowed_mate"
+    c.take_back()
+    assert c.phase() == "your_move"
 
 
 # Opponents ------------------------------------------------------------------

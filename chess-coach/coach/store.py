@@ -2,10 +2,13 @@
 import datetime as dt
 import sqlite3
 import threading
+import time
+from pathlib import Path
 
 from .chesslogic import NAMED, THEMES
 
 GAPS = [1, 3, 7, 21]
+READ_SECONDS, READ_ROWS = 3, 400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS games(id INTEGER PRIMARY KEY, started TEXT, ended TEXT, color TEXT, mode TEXT,
   level TEXT, handicap TEXT, start_fen TEXT, result TEXT, reason TEXT);
@@ -29,13 +32,35 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        self.lock = threading.RLock()
+        self.lock, self.path = threading.RLock(), path
         if "opponent" not in [c["name"] for c in self.rows("PRAGMA table_info(games)")]:
             self.run("ALTER TABLE games ADD COLUMN opponent TEXT")
+        if "why" not in [c["name"] for c in self.rows("PRAGMA table_info(mistakes)")]:
+            for name in ("teach", "teach_line", "why"):  # the move to learn from, and the reason, once they have been worked out
+                self.run(f"ALTER TABLE mistakes ADD COLUMN {name} TEXT")
 
     def rows(self, sql, *a):
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, a).fetchall()]
+
+    def read(self, sql):
+        """Run a SELECT written by the coach: read-only, only the chess tables, and stopped if it takes too long."""
+        allowed = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
+
+        def permit(action, table, *_):
+            ok = action in allowed or action == sqlite3.SQLITE_READ and table in ("games", "moves", "mistakes")
+            return sqlite3.SQLITE_OK if ok else sqlite3.SQLITE_DENY
+        db = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_000_000)
+            db.set_authorizer(permit)
+            end = time.monotonic() + READ_SECONDS
+            db.set_progress_handler(lambda: time.monotonic() > end, 10_000)
+            c = db.execute(sql)
+            rows = c.fetchmany(READ_ROWS + 1)
+            return [d[0] for d in c.description or []], rows[:READ_ROWS], len(rows) > READ_ROWS
+        finally:
+            db.close()
 
     def run(self, sql, *a):
         with self.lock:

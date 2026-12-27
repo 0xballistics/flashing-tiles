@@ -61,19 +61,21 @@ Anything sent about an older revision is refused.
 
 - It is one continuing conversation, run by the Claude Agent SDK. The SDK saves it, resumes it after a restart, and shortens it when it gets long.
 - It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice. With Docker, copy it out and back with `docker compose cp coach:/data/coach/CLAUDE.md .`.
-- It is silent unless you write to it or it has something specific to say. The app wakes it only after a mistake or blunder, before a move that invites one of your habits (once per habit and game), and after a game with mistakes, when it updates its notes. Ordinary moves never reach it, which also saves money.
-- A habit is one kind of mistake made in at least 3 of your last 10 games. The app counts these and what they have in common, such as playing too fast. The coach gets the counts and does not have to guess.
-- Unasked, it is held to about 35 words, and a claim the app cannot confirm is not shown. The limits are at the top of `coach/agent.py` and `coach/habits.py`.
-- It can use six tools and nothing else: see the board, analyse with Stockfish, read your statistics, look up your mistakes, mark the board and update its notes. It has no shell, web or file access.
+- What it is told to do is in `coach/rules.md`, in plain words. Edit it, then run `docker compose restart coach`.
+- It sees every move, with the time you took and what the move cost, and decides whether to speak. The line under the chat shows the last move it has seen.
+- It can read the record of every game you have played, so it can find patterns over any span. It has read access only.
+- Unasked messages that name a move or piece position the app cannot confirm are not shown.
+- It can use seven tools and nothing else: see the board, analyse with Stockfish, query the game history, read your statistics, look up your mistakes, mark the board and update its notes. It has no shell, web or file access.
 - To start over, stop the app and delete `data/coach`.
 
 ## What does what
 
 | Part | Job |
 |---|---|
-| `coach/agent.py` | Connects the Agent SDK to the chat panel. The coach's instructions are at the top |
-| `coach/tools.py` | The six tools |
-| `coach/habits.py` | Your recurring mistakes, and which positions invite them |
+| `coach/agent.py` | Connects the Agent SDK to the chat panel. |
+| `coach/rules.md` | The coach's instructions |
+| `coach/explain.py`, `explain.md` | Picks the move a mistake is best learned from, among Stockfish's good moves, and explains it |
+| `coach/tools.py` | The coach's tools |
 | `coach/game.py` | Owns the position. Only legal moves get through |
 | `coach/physical.py` | What the board should show against what it sees |
 | `robot/` | The board's side: arm planner, driver, camera reader and simulator |

@@ -201,12 +201,22 @@ function reviewCard() {
   else c.append(el('p', {cls: 'quiet', textContent: `${review.total} ${review.total === 1 ? 'mistake' : 'mistakes'} in ${review.moves} moves.${review.total > 5 ? ' These five cost the most.' : ''} They will come back as practice.`}),
     el('ul', {cls: 'review'}, ...review.mistakes.map(m => el('li', {}, el('button', {type: 'button', ariaPressed: String(picked === m), onclick: () => { picked = m; draw(); }},
       el('b', {textContent: `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: m.label}))))));
-  if (picked) c.append(el('p', {textContent: picked.fact}), el('p', {}, 'Better: ', el('b', {textContent: picked.best_san}), `. Likely line: ${picked.best_line}`),
+  if (picked) c.append(el('p', {textContent: picked.fact}), el('p', {}, 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
+    el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}),
     el('p', {cls: 'quiet', textContent: 'Red is the move you played. Green is the better one.'}));
   c.append(button('Close review', () => { review = picked = null; draw(); }));
   return c;
 }
 const arrow = (uci, brush) => ({orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush});
+
+// Ask once for the move to learn from and the reason. Until it comes, and if it cannot, Stockfish's first choice stays.
+async function reason(m) {
+  if (!m || m.why || m.asking != null || !coach.on) return;
+  m.asking = true;
+  try { Object.assign(m, await api('explain/' + m.id, {})); } catch (e) { console.warn(e.message); }
+  m.asking = false;
+  if (review && picked === m) draw();
+}
 
 function drawPlay() {
   const g = state.game, panel = $('#panel');
@@ -215,7 +225,8 @@ function drawPlay() {
   fill($('#top-name'), state.game || review ? el('b', {textContent: names[orientation === 'white' ? 'black' : 'white']}) : '');
   fill($('#bottom-name'), el('b', {textContent: 'You'}));
   if (review) {
-    show(picked?.fen || state.fen, {turn: orientation, orientation, arrows: picked ? [arrow(picked.played, 'red'), arrow(picked.best, 'green')] : []});
+    reason(picked);
+    show(picked?.fen || state.fen, {turn: orientation, orientation, arrows: picked ? [arrow(picked.played, 'red'), arrow(picked.better, 'green')] : []});
     fill(panel, reviewCard()); return;
   }
   const sq = hintText ? state.hintSquares || [] : [], marks = hintLevel >= 2 ? [] : state.marks;
@@ -237,8 +248,9 @@ function addMessage(m) {
   if (atEnd || m.who === 'you') log.scrollTop = log.scrollHeight;
 }
 function coachStatus(c) {
+  $('#coach-status').className = 'quiet ' + (c.error ? 'error' : c.status);
   $('#coach-status').textContent = c.status === 'thinking' ? 'Coach is thinking' : c.status === 'budget' ? 'Monthly limit reached. The coach is back next month, or when you raise the limit in .env.'
-    : c.error ? `The coach could not answer: ${c.error}` : '';
+    : c.error ? `The coach could not answer: ${c.error}` : c.seen ? `Coach is watching. Last move seen: ${c.seen}` : 'Coach is ready';
 }
 let stream;
 function listen() {
@@ -252,6 +264,7 @@ function listen() {
     if (first) $('#log').scrollTop = $('#log').scrollHeight;
     coachStatus(c);
     $('#opponent').textContent = coach.on || state.llm.on ? `$${c.spent.toFixed(2)} of $${c.limit} this month` : '';
+    if (c.status === 'off') $('#coach-status').textContent = '';
     const typing = view === 'play' && (setup || !state.game) && document.activeElement?.closest?.('#panel');
     if (view === 'play' && !busy && !typing && (first || was !== coach.on || before !== JSON.stringify([state.seq, state.choices]))) draw();
   };
@@ -288,7 +301,7 @@ function drawPractice() {
   if (!result) c.append(el('h2', {textContent: `Find a good move for ${ex.turn}`}), el('p', {textContent: 'You went wrong here in one of your games.'}),
     el('p', {cls: 'quiet', textContent: ex.early ? 'Practising ahead does not change the schedule.' : `Round ${ex.step + 1} of 4.`}));
   else c.append(el('h2', {cls: result.ok ? 'good' : 'blunder', textContent: result.ok ? `${result.san} works` : `${result.san} is not it`}),
-    !result.ok ? el('p', {}, 'Better: ', el('b', {textContent: result.best}), `. Likely line: ${result.line}`) : '',
+    !result.ok ? el('p', {}, 'Better: ', el('b', {textContent: result.best}), result.why ? `. ${result.why}` : `. Likely line: ${result.line}`) : '',
     el('p', {textContent: `In your game: ${ex.label.toLowerCase()}.`}),
     ex.early ? '' : el('p', {cls: 'quiet', textContent: result.next ? `Back on ${new Date(result.next + 'T12:00').toLocaleDateString()}.` : 'Four in a row. This one is retired.'}),
     button('Next position', () => loadExercise(ex.early, ex.id), 'primary', busy));

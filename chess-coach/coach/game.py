@@ -8,8 +8,8 @@ import chess
 
 from . import chesslogic as cl
 from . import opponents as opp
-from .habits import Habit, moment
-from .llm import describe, schema
+from .explain import explain
+from .llm import LLM, describe, schema
 from .physical import BoardLink, Refused
 
 
@@ -29,9 +29,9 @@ class Controller:
         self.game, self.board, self.feedback, self.say = None, chess.Board(), None, None
         self.last_boards, self.known, self.clock = [], [], time.time()
         self.version = int(time.time())  # the revision: grows with every change, also across restarts
-        self.marks, self.marks_id, self.notify = [], 0, lambda kind, text, theme="": None
-        self.warned = set()  # habits the coach has already been woken for in this game
+        self.marks, self.marks_id, self.notify = [], 0, lambda kind, text: None
         self.went_on, self.background, self.seq, self.listeners = False, False, 0, set()
+        self.teacher, self.notes = LLM(opponents.llm.budget, "COACH"), lambda: ""
         self.link = BoardLink(self)
         self.resume()
 
@@ -141,7 +141,6 @@ class Controller:
                                     start_fen=fen)
             self.game = self.store.one("SELECT * FROM games WHERE id=?", gid)
             self.board, self.feedback, self.say, self.last_boards, self.known = chess.Board(fen), None, None, [], []
-            self.warned = set()
             self.changed()
             self.clock = time.time()
             self.notify("new", f"A new game started. The player has {color}. Opponent: {self.opponent_name()}. "
@@ -216,7 +215,7 @@ class Controller:
             self.known = [before.san(j["best"])]
             self.finish_if_over()
             if self.active() and self.held():
-                self.notify("held", f"The player played {san}. The game is paused and they are deciding whether to take it back.", theme)
+                self.notify("held", self.last_move_facts() + " The game is paused and he is deciding whether to take it back.")
             self.touch()
             self.advance()
             return self.feedback
@@ -264,19 +263,17 @@ class Controller:
             self.say = {"san": san, "by": label, "error": error}
             self.clock = time.time()
             self.finish_if_over()
-            self.watch(san)
+            if self.active() and self.feedback and not self.serious():  # a held mistake was already reported
+                self.notify("round", f"{self.last_move_facts()} The opponent replied {san}.")
+            elif self.active():
+                self.notify("round", f"The opponent played {san}.")
             self.touch()
             self.advance()
 
-    def watch(self, san):
-        """Wake the coach before a move only if this position invites a mistake the player keeps making. Once per habit and game."""
-        if not self.active():
-            return
-        for theme in moment(self.board):
-            if theme not in self.warned and Habit(self.store, self.game["id"], theme).strong:
-                self.warned.add(theme)
-                self.notify("habit", f"The opponent played {san}. It is the player's move, and this position invites a mistake he keeps making.", theme)
-                return
+    def last_move_facts(self):
+        """The raw numbers on the player's last move. What they mean is for the coach to judge."""
+        m = self.store.one("SELECT san, win_drop, seconds FROM moves WHERE game_id=? AND by_player=1 AND undone=0 ORDER BY id DESC LIMIT 1", self.game["id"])
+        return f"The player played {m['san']} after {m['seconds']:.0f} s. It cost {m['win_drop']:.0f} points of winning chance out of 100."
 
     def choose(self, board, who, level):
         if who == "maia":
@@ -350,12 +347,25 @@ class Controller:
             raise Rejected("No such game.")
         n = self.store.one("SELECT count(*) n FROM moves WHERE game_id=? AND by_player=1 AND undone=0", gid)["n"]
         ms = self.store.rows("SELECT * FROM mistakes WHERE game_id=? ORDER BY win_drop DESC LIMIT 5", gid)
-        for m in ms:
-            b = chess.Board(m["fen"])
-            m["played_san"], m["best_san"] = b.san(chess.Move.from_uci(m["played"])), b.san(chess.Move.from_uci(m["best"]))
-            m["label"], m["move_no"] = cl.THEMES[m["theme"]], b.fullmove_number
+        ms = [self.shown(m) for m in ms]
         total = self.store.one("SELECT count(*) n FROM mistakes WHERE game_id=?", gid)["n"]
         return {"game": g, "name": opp.name(g["opponent"], g["level"], self.llm.model), "moves": n, "mistakes": sorted(ms, key=lambda m: m["ply"]), "total": total}
+
+    def shown(self, m):
+        """A mistake as the review shows it. `better` is the move to learn from, or Stockfish's first choice until one is picked."""
+        b, better = chess.Board(m["fen"]), m["teach"] or m["best"]
+        return {**m, "played_san": b.san(chess.Move.from_uci(m["played"])), "better": better, "better_san": b.san(chess.Move.from_uci(better)),
+                "better_line": m["teach_line"] or m["best_line"], "label": cl.THEMES[m["theme"]], "move_no": b.fullmove_number}
+
+    def explain(self, mid):
+        """Pick the move to learn from and say why, once per mistake. Without a model the mistake comes back unchanged."""
+        m = self.store.one("SELECT * FROM mistakes WHERE id=?", mid)
+        if not m:
+            raise Rejected("No such mistake.")
+        if not m["why"] and self.teacher.on and (found := explain(self.engine, self.teacher, m, self.notes())):
+            self.store.run("UPDATE mistakes SET teach=?, teach_line=?, why=? WHERE id=?", found["teach"], found["teach_line"], found["why"], mid)
+            m = {**m, **found}
+        return self.shown(m)
 
     def exercise(self, early=False, skip=0):
         m = self.store.next_exercise(early, skip)
@@ -384,7 +394,6 @@ class Controller:
             j = self.engine.judge(b, move)
             drop = cl.win_pct(j["cp_best"]) - cl.win_pct(j["cp"])
             ok = cl.classify(b, move, j["best"], j["loss"], drop) is None and drop < 5
-        best = chess.Move.from_uci(m["best"])
-        due = self.store.grade(mid, ok)
-        return {"ok": ok, "san": b.san(move), "best": b.san(best), "best_squares": [m["best"][:2], m["best"][2:4]],
-                "line": m["best_line"], "fact": m["fact"], "next": due}
+        due, s = self.store.grade(mid, ok), self.shown(m)
+        return {"ok": ok, "san": b.san(move), "best": s["better_san"], "best_squares": [s["better"][:2], s["better"][2:4]],
+                "line": s["better_line"], "why": m["why"], "fact": m["fact"], "next": due}

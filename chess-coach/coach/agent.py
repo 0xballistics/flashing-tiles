@@ -1,12 +1,13 @@
 """The coach: one long conversation, run by the Claude Agent SDK.
 
 The SDK provides the loop, saved sessions, compaction and loading of the notes file (CLAUDE.md).
-This module only connects it to the chess tools and to the chat panel.
+This module only connects it to the chess tools and to the chat panel. What the coach should do is in rules.md, not here.
 """
 import asyncio
 import datetime as dt
 import os
 import threading
+from pathlib import Path
 
 from claude_agent_sdk import (ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, create_sdk_mcp_server, tool)
 
@@ -15,32 +16,7 @@ from .llm import openrouter_name, unsupported
 from .tools import Toolbox, ToolError
 
 SILENT = "(silent)"
-WORDS = 35  # the most the coach may say without being asked
-SYSTEM = f"""You are a chess coach in one long, continuing conversation with one player. You sit beside the board in a chat panel.
-Someone else is the opponent: you coach, you do not play. Maia is a program that plays like a person of the rating shown. If his results show an opponent is clearly too easy or too hard, suggest another level.
-
-When to speak
-- Silence is your default. He has asked you not to comment on his play. The app wakes you only after a serious mistake, before a move that invites one of his habits, or when a game ends.
-- When woken, speak only if you can give him one specific thing he needs now and cannot already see. The panel beside you already shows him what kind of mistake it was and the plain fact, so never repeat those. Otherwise reply with exactly {SILENT} and nothing else, and mark nothing.
-- The best thing you can say links this moment to his record: what he keeps doing, when it happens, and what to check instead. Use the counts you are given. If the record says it is not a habit, do not call it one or hint at a pattern: name the one thing to look at here.
-- Unasked, write one or two short sentences, {WORDS} words at most. No praise, greeting, encouragement, recap, small talk or description of what just happened, and no question unless it makes him look at something specific.
-- When he writes to you, always answer. Then go as long as the question needs and no longer.
-- Older messages of yours in this conversation may be chattier than this. Do not copy them.
-
-How you talk
-- Plain text only, no markdown. Direct and honest, never harsh. Explain a chess term the first time you use it.
-- During a game, do not name the better move unless he asks outright. Point at what to check, or at a square.
-
-Facts
-- Your own chess calculation is unreliable. Every claim about a position, a threat, a line or who is better must come from the board summary or from a tool. Use analyse before you explain why a move is good or bad.
-- Numbers about his history come from the record you are given, player_stats and find_mistakes, never from memory.
-- Name moves in standard notation (Nf3) and pieces as "knight on f3".
-
-Messages marked [game event] come from the app, not the player.
-
-mark_board draws on his board. Use it when pointing helps: red for danger, green for good, blue for "look here". Mark first, then speak, and do not describe the colours.
-
-Your notes file is loaded at the start of each session and survives when this conversation is shortened. Keep it current with update_notes: goals, preferences, what you agreed to work on, which explanations worked. Save something when it will matter in a month, not after every move. Never put statistics in it. He can read and edit it."""
+RULES = Path(__file__).with_name("rules.md")  # everything the coach is told about its job, in plain words
 
 
 def obj(required=(), **props):
@@ -58,6 +34,13 @@ SPECS = [
     ("analyse", "Stockfish's three best lines. Starts from the current position, or from fen, after playing the given moves.",
      obj(moves={**S, "description": "Optional moves to try first, such as 'Nf3 Nc6'."}, fen={**S, "description": "Optional other position."})),
     ("player_stats", "The player's results, mistakes per game by type, trend and practice schedule.", obj()),
+    ("query_history", "Run one SQLite SELECT over the complete record of every game ever played here. Tables: "
+     "games(id, started, ended, color: the player's side, opponent, level, handicap, start_fen, result, reason); "
+     "moves(id, game_id, ply: half-moves from 0, fen_before, uci, san, by_player: 1 player or 0 opponent, win_drop: points of winning chance lost out of 100, "
+     "player only, seconds: time he took, player only, undone: 1 if taken back); "
+     "mistakes(id, game_id, ply, fen, played, best, best_line, fact, win_drop, theme: a rough tag, severity, phase, undone, step, due, retired, attempts, passes). "
+     "moves holds everything he played, not only the mistakes. At most 400 rows come back, so count and group for long spans.",
+     obj(["sql"], sql=S)),
     ("find_mistakes", "The player's recorded mistakes, newest first.",
      obj(theme={"type": "string", "enum": ["missed_mate", "allowed_mate", "hung_piece", "missed_capture", "other"]},
          limit={"type": "integer", "minimum": 1, "maximum": 10})),
@@ -78,12 +61,13 @@ class Coach:
         if self.router:
             self.model = openrouter_name(self.model)
         self.on = bool(self.router or self.direct)
-        self.status, self.error = "idle" if self.on else "off", None
+        self.status, self.error, self.seen = "idle" if self.on else "off", None, ""
         self.events, self.asks = [], []
-        self.client, self.cost_seen = None, 0.0
+        self.client, self.cost_seen, self.unsent = None, 0.0, ""
         self.loop = None
         if self.on:
             ctrl.notify = self.event
+            ctrl.notes = lambda: self.box.notes_path.read_text()[:4000]
             threading.Thread(target=lambda: asyncio.run(self.main()), daemon=True).start()
 
     # Called from the web server ---------------------------------------------
@@ -96,14 +80,9 @@ class Coach:
         self.asks.append(text)
         self.wake()
 
-    def event(self, kind, text, theme=""):
-        """The game reports something. Most of it is not worth waking the coach for."""
-        if kind == "new":
-            self.events = []
-            return
-        if kind == "over" and not self.box.habits_here():
-            return
-        self.events = (self.events + [(kind, text, theme, self.ctrl.version)])[-3:]
+    def event(self, kind, text):
+        """The coach hears about everything. Whether it is worth a word is its own decision."""
+        self.events = (self.events + [text])[-6:]
         self.wake()
 
     def wake(self):
@@ -117,7 +96,7 @@ class Coach:
     def state(self, after=0):
         """The conversation since message number `after`."""
         rows = self.store.rows("SELECT * FROM (SELECT * FROM chat WHERE id>? ORDER BY id DESC LIMIT 100) ORDER BY id", after)
-        return {"messages": rows, "status": self.status, "error": self.error, "model": self.model,
+        return {"messages": rows, "status": self.status, "seen": self.seen, "error": self.error, "model": self.model,
                 "spent": round(self.budget.shown(), 2), "limit": self.budget.limit}
 
     # The coach's own thread ---------------------------------------------------
@@ -135,8 +114,10 @@ class Coach:
                     self.set_status("budget")
                     continue
                 self.set_status("thinking")
+                last = self.ctrl.state()["moves"][-1:]
                 try:
-                    await asyncio.wait_for(self.turn(events, asks), 180)
+                    await asyncio.wait_for(self.turn(events, asks), 300)
+                    self.seen = "".join(last)
                     self.set_status("idle")
                 except Exception as e:  # network, bad key, crashed runtime: the game carries on, the next message reconnects
                     await self.drop()
@@ -148,33 +129,15 @@ class Coach:
         if edited:
             parts.append("[The player edited your notes. They now read:]\n" + edited)
         parts.append("[Board right now]\n" + await asyncio.to_thread(self.box.see_board))
-        mute = bool(events) and not asks    # nothing said now is shown, unless one of the events allows it
-        for kind, event, theme, _ in events:
-            line = "[game event] " + event
-            if kind == "over":
-                habits = await asyncio.to_thread(self.box.habits_here)
-                line += " His mistakes in this game:\n" + "\n".join("- " + h.text() for h in habits)
-                line += "\nUpdate your notes if something here will matter in a month."
-                if any(h.strong for h in habits):
-                    mute = False
-                    line += " Speak only to name the one habit to work on next."
-                else:
-                    line += " He will not see a reply."
-            else:
-                mute = False
-                line += " His record: " + await asyncio.to_thread(self.box.record, theme)
-            parts.append(line)
+        parts += ["[game event] " + e for e in events]
+        if self.unsent:
+            parts.append(f"[from the app] He did not see your last message, because he had already moved: {self.unsent!r}. Say it now only if it still matters.")
+            self.unsent = ""
         parts += ["The player says: " + a for a in asks]
-        if events and not asks:
-            parts.append(f"Reply {SILENT} unless he needs to know something specific that the panel does not show.")
+        rev = self.ctrl.version
         text = await self.exchange("\n\n".join(parts))
-        if not asks:
-            if text and SILENT not in text and not mute and len(text.split()) > WORDS + 10:
-                text = await self.exchange(f"[check by the app, not the player] Not shown yet: that is {len(text.split())} words. "
-                                           f"Send only the one point he needs, in at most {WORDS} words, or {SILENT}.")
-            late = all(kind == "habit" and rev != self.ctrl.version for kind, _, _, rev in events)  # he has already moved
-            if mute or late or not text or SILENT in text:
-                return
+        if not asks and (not text or SILENT in text):
+            return
         text = text.replace(SILENT, "").strip()
         doubt = self.doubts(text)
         if doubt:
@@ -186,6 +149,9 @@ class Coach:
             doubt = self.doubts(text)
             if not asks and (doubt or SILENT in fixed):
                 return  # unasked and unconfirmed: better to say nothing
+        if not asks and self.ctrl.version != rev and self.ctrl.active():
+            self.unsent = text  # about a position that is gone; the next move brings another chance
+            return
         self.post("coach", text or "Sorry, I lost my train of thought. Ask me again?", ", ".join(doubt))
 
     def doubts(self, text):
@@ -238,7 +204,7 @@ class Coach:
 
     def options(self, resume):
         env = {"CLAUDE_CONFIG_DIR": str(self.home / "sessions"), "CLAUDE_CODE_OAUTH_TOKEN": "",
-               "ENABLE_TOOL_SEARCH": "false",  # send all six tools plainly, which any gateway accepts
+               "ENABLE_TOOL_SEARCH": "false",  # send all the tools plainly, which any gateway accepts
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
         if self.router:
             env |= {"ANTHROPIC_BASE_URL": os.environ.get("OPENROUTER_BASE_URL") or ROUTER,
@@ -248,8 +214,8 @@ class Coach:
         else:
             env |= {"ANTHROPIC_API_KEY": self.direct, "ANTHROPIC_AUTH_TOKEN": ""}
         return ClaudeAgentOptions(
-            model=self.model, effort=os.environ.get("COACH_EFFORT") or "low", system_prompt=SYSTEM, resume=resume,
-            cwd=self.home, env=env, max_turns=12,
+            model=self.model, effort=os.environ.get("COACH_EFFORT") or "low", system_prompt=RULES.read_text(), resume=resume,
+            cwd=self.home, env=env, max_turns=25,
             tools=[],                       # no shell, files or web: only the chess tools below exist
             mcp_servers={"chess": self.server()}, strict_mcp_config=True,
             allowed_tools=[f"mcp__chess__{n}" for n, _, _ in SPECS], permission_mode="dontAsk",

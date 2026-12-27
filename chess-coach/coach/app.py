@@ -205,6 +205,10 @@ def create_app(ctrl, coach, token):
     def review(gid: int):
         return ctrl.review(gid)
 
+    @app.post("/api/explain/{mid}")
+    def explain(mid: int):
+        return ctrl.explain(mid)
+
     @app.get("/api/exercise")
     def exercise(early: bool = False, skip: int = 0):
         return {"exercise": ctrl.exercise(early, skip)}

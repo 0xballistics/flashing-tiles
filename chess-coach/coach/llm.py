@@ -8,7 +8,7 @@ import chess
 SAN = re.compile(r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|[a-h]x[a-h][1-8](?:=[QRBN])?|[a-h][18]=[QRBN])")
 PIECE_ON = re.compile(r"\b(king|queen|rook|bishop|knight|pawn) (?:on|at) ([a-h][1-8])\b", re.I)
 
-SYSTEM = "You are playing chess against an adult beginner. Reply only with your move, copied exactly from the list you are given."
+SYSTEM = "You are playing a game of chess. Reply only with your move, copied exactly from the list you are given."
 PRICE = (4e-6, 20e-6)  # USD per token in and out. Opus 5.6 rates, used only for the local spending estimate
 
 
@@ -43,10 +43,10 @@ def openrouter_name(model):
 
 
 class LLM:
-    def __init__(self, budget=None):
-        self.budget = budget
-        self.model = os.environ.get("OPPONENT_MODEL") or "claude-opus-5-6"
-        self.effort = os.environ.get("OPPONENT_EFFORT") or "low"
+    def __init__(self, budget=None, role="OPPONENT"):
+        self.budget, self.role = budget, role.lower()
+        self.model = os.environ.get(role + "_MODEL") or "claude-opus-5-6"
+        self.effort = os.environ.get(role + "_EFFORT") or "low"
         self.client, self.error, self.structured = None, None, True
         router, direct = os.environ.get("OPENROUTER_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
         if router or direct:
@@ -62,9 +62,9 @@ class LLM:
     def on(self):
         return self.client is not None
 
-    def _send(self, prompt, shape):
+    def _send(self, prompt, shape, system):
         import anthropic
-        common = {"model": self.model, "max_tokens": 8000, "system": SYSTEM}
+        common = {"model": self.model, "max_tokens": 8000, "system": system}
         if self.structured:
             try:
                 return self.client.messages.create(
@@ -77,7 +77,7 @@ class LLM:
         ask = f"{prompt}\n\nReply with only a JSON object matching this schema:\n{json.dumps(shape)}"
         return self.client.messages.create(messages=[{"role": "user", "content": ask}], **common)
 
-    def call(self, prompt, shape):
+    def call(self, prompt, shape, system=SYSTEM):
         """One structured call. Returns a dict, or None on any failure so the game carries on."""
         if not self.on:
             return None
@@ -85,9 +85,9 @@ class LLM:
             self.error = "The monthly spending limit is reached."
             return None
         try:
-            r = self._send(prompt, shape)
+            r = self._send(prompt, shape, system)
             if self.budget:
-                self.budget.add("opponent", r.usage.input_tokens * PRICE[0] + r.usage.output_tokens * PRICE[1])
+                self.budget.add(self.role, r.usage.input_tokens * PRICE[0] + r.usage.output_tokens * PRICE[1])
             text = "".join(b.text for b in r.content if b.type == "text")
             data = json.loads(text[text.index("{"):text.rindex("}") + 1])
             if not all(isinstance(data.get(k), str) for k in shape["required"]):

@@ -10,6 +10,7 @@ services:
         required: false
     volumes:
       - history:/data            # your games and progress survive rebuilds
+      - ./coach/rules.md:/app/coach/rules.md:ro   # edit it, then: docker compose restart coach
     init: true
     restart: unless-stopped
     read_only: true

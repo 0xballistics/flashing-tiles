@@ -50,6 +50,11 @@ cg-board square.check{background:radial-gradient(rgba(230,40,30,.9),rgba(230,40,
 .msg.you{align-self:flex-end;background:light-dark(#dcebe7,#2b4540);border-radius:12px;padding:8px 12px}
 .msg small{display:block;color:var(--quiet);margin-top:4px}
 #coach-status{margin:0;padding:0 16px 8px;min-height:29px}
+#coach-status:not(:empty)::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:8px}
+#coach-status.thinking::before{background:var(--accent);animation:pulse 1s ease-in-out infinite alternate}
+#coach-status.error::before,#coach-status.budget::before{background:var(--bad)}
+@keyframes pulse{to{opacity:.25}}
+@media(prefers-reduced-motion:reduce){#coach-status::before{animation:none!important}}
 #ask{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);align-items:flex-end}
 #say{flex:1;min-width:0;resize:none;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:44px;max-height:130px}
 cg-board square.shade-red{background:rgba(214,58,44,.5)}
