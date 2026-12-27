@@ -9,14 +9,14 @@ services:
       - path: .env
         required: false
     volumes:
-      - ./data:/data             # your games, the coach's notes and its conversation. Git ignores this folder
-      - ./coach/rules.md:/app/coach/rules.md:ro   # edit it, then: docker compose restart coach
-    user: "${PUID:-1000}:${PGID:-1000}"
+      - ./data:/data:z           # your games, the coach's notes and its conversation. Git ignores this folder
+      - ./coach/rules.md:/app/coach/rules.md:ro,z   # edit it, then: docker compose restart coach
     init: true
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]    # to become the owner of data/, see entry.py
     security_opt: ["no-new-privileges:true"]
 
   # Stands in for the real board, arm and camera. Starts only with: docker compose --profile sim up -d
@@ -27,10 +27,10 @@ services:
     network_mode: "service:coach"
     depends_on: [coach]
     volumes:
-      - ./data:/data:ro          # to read the board token
-    user: "${PUID:-1000}:${PGID:-1000}"
+      - ./data:/data:ro,z        # to read the board token
     init: true
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]    # to become the owner of data/, see entry.py
     security_opt: ["no-new-privileges:true"]

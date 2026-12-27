@@ -12,6 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY coach coach
 COPY robot robot
-USER 1000
+COPY entry.py .
 ENV HOST=0.0.0.0 PORT=8000 COACH_DATA=/data HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
+ENTRYPOINT ["python", "/app/entry.py"]
 CMD ["python", "-m", "coach"]

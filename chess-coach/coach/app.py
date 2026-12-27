@@ -250,6 +250,10 @@ def main():
     port = int(os.environ.get("PORT") or 8000)
     data = Path(os.environ.get("COACH_DATA") or HOME / "data").resolve()
     data.mkdir(parents=True, exist_ok=True)
+    shut = [p for p in (data, *data.rglob("*")) if not os.access(p, os.R_OK | (os.W_OK | os.X_OK if p.is_dir() else os.W_OK))]
+    if shut:
+        raise SystemExit(f"\n  Cannot use {shut[0].relative_to(data.parent)}: it belongs to another user than the folder {data.name}/.\n"
+                         f"  In chess-coach/, run: sudo chown -R $(id -u):$(id -g) data\n")
     old = HOME / "coach.db"
     if old.exists() and not (data / "coach.db").exists():  # the first version kept it here
         old.rename(data / "coach.db")
