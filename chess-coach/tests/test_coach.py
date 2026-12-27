@@ -362,14 +362,102 @@ def test_coach_uses_tools_and_only_ours(talk):
     assert co.store.one("SELECT sum(usd) s FROM spend")["s"] > 0
 
 
-def test_coach_can_stay_silent_and_speaks_on_mistakes(talk):
-    api, ctrl, co = talk(lambda b, last: [say("What can take your pawn?")] if "PAUSED" in last else [say("(silent)")])
+HANGS_QUEEN = "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3"   # Qg4 loses the queen to the knight
+
+
+def put(ctrl, fen):
+    ctrl.board = chess.Board(fen)
+    ctrl.game["start_fen"] = fen
+
+
+def past(ctrl, games, theme="hung_piece"):
+    """Earlier games in which the queen was lost this way, played much faster than usual. Then a new game."""
+    for _ in range(games):
+        g = ctrl.game["id"]
+        for ply in range(10):
+            ctrl.store.insert("moves", game_id=g, ply=ply, uci="a2a3", san="a3", by_player=1, seconds=20)
+        ctrl.store.insert("moves", game_id=g, ply=50, uci="d1g4", san="Qg4", by_player=1, seconds=3)
+        ctrl.store.add_mistake(game_id=g, ply=50, fen=HANGS_QUEEN, played="d1g4", best="b1c3", best_line="", fact="x", win_drop=50, theme=theme, severity="blunder", phase="opening")
+        ctrl.new()
+
+
+def test_coach_is_not_even_asked_about_ordinary_play(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Nice move!")])
     ctrl.play("e2e4"); ctrl.reply()
-    assert settle(co) == []
-    ctrl.board = chess.Board("rnbqkb1r/pppp1ppp/5n2/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3")
-    ctrl.game["start_fen"] = ctrl.board.fen()
+    ctrl.play("g1f3"); ctrl.reply()
+    ctrl.resign()
+    ctrl.new()
+    assert settle(co) == [] and api.bodies == []
+
+
+def test_coach_speaks_on_a_mistake_and_knows_it_is_new(talk):
+    api, ctrl, co = talk(lambda b, last: [say("What can take your queen?")])
+    put(ctrl, HANGS_QUEEN)
+    ctrl.play("d1g4")
+    assert [m["text"] for m in settle(co)] == ["What can take your queen?"]
+    assert "PAUSED" in str(api.bodies[-1]["messages"]) and "Not a habit" in str(api.bodies[-1]["messages"])
+
+
+def test_coach_gets_the_habit_behind_a_mistake(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Fourth game like this. Check what attacks a square before you land on it.")])
+    past(ctrl, 3)
+    put(ctrl, HANGS_QUEEN)
     ctrl.play("d1g4")
     assert len(settle(co)) == 1
+    told = str(api.bodies[-1]["messages"])
+    for fact in ("in 3 of his last 3 games", "This is a habit", "lost a queen: 4 of 4", "moved the piece onto a square where it could be taken: 4 of 4",
+                 "played in under half his usual time (20 s)", "in the opening: 4 of 4"):
+        assert fact in told, fact
+
+
+def test_coach_warns_once_before_a_habit_repeats(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Look at every piece of yours that can be taken.")])
+    loose = "rnbqkb1r/pppp1ppp/5n2/4p3/4P1Q1/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4"
+    put(ctrl, loose)
+    ctrl.watch("Nf6")
+    assert settle(co) == [] and api.bodies == []      # no record of it yet
+    past(ctrl, 3)
+    put(ctrl, loose)
+    ctrl.watch("Nf6"); ctrl.watch("Nf6")
+    assert len(settle(co)) == 1 and len(api.bodies) == 1
+
+
+def test_a_warning_that_comes_too_late_is_dropped(talk):
+    def slow(body, last):
+        time.sleep(1)
+        return [say("Look at your queen.")]
+    api, ctrl, co = talk(slow)
+    past(ctrl, 3)
+    put(ctrl, "rnbqkb1r/pppp1ppp/5n2/4p3/4P1Q1/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4")
+    ctrl.watch("Nf6")
+    time.sleep(.3)
+    ctrl.play("g4e2")
+    assert settle(co) == [] and len(api.bodies) == 1
+
+
+def test_long_unasked_messages_are_cut_down(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Check what attacks it.")] if "Not shown yet" in last else [say("word " * 80)])
+    put(ctrl, HANGS_QUEEN)
+    ctrl.play("d1g4")
+    assert [m["text"] for m in settle(co)] == ["Check what attacks it."]
+
+
+def test_unasked_and_unconfirmed_claims_are_not_shown(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Rxa8 wins.")])
+    put(ctrl, HANGS_QUEEN)
+    ctrl.play("d1g4")
+    assert settle(co) == [] and len(api.bodies) == 2
+
+
+@pytest.mark.parametrize("earlier,shown", [(1, 0), (3, 1)])
+def test_after_a_game_it_speaks_only_about_a_habit(talk, earlier, shown):
+    api, ctrl, co = talk(lambda b, last: [say("Queen safety is the one to work on.")] if "The game ended" in last else [say("(silent)")])
+    past(ctrl, earlier)
+    put(ctrl, HANGS_QUEEN)
+    ctrl.play("d1g4")
+    settle(co)
+    ctrl.resign()
+    assert len(settle(co)) == shown and "The game ended" in str(api.bodies[-1]["messages"])
 
 
 def test_false_claims_are_caught(talk):
@@ -389,12 +477,12 @@ def test_stubborn_false_claim_is_labelled(talk):
 
 def test_conversation_survives_restart(talk, tmp_path):
     api, ctrl, co = talk(lambda b, last: [say("Hi.")])
-    co.ask("my cat is called Atlas")
+    co.ask("my favourite piece is the knight")
     settle(co)
     again = Coach(ctrl, tmp_path, Budget(ctrl.store))
     again.ask("still there?")
     settle(again)
-    assert "my cat is called Atlas" in str(api.bodies[-1]["messages"])
+    assert "my favourite piece is the knight" in str(api.bodies[-1]["messages"])
     # and a broken session starts fresh rather than failing
     ctrl.store.put("session", "00000000-0000-0000-0000-000000000000")
     third = Coach(ctrl, tmp_path, Budget(ctrl.store))

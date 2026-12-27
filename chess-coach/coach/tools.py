@@ -5,6 +5,7 @@ import chess
 
 from . import chesslogic as cl
 from . import opponents as opp
+from .habits import Habit
 from .llm import describe
 
 NOTES_MAX = 8000
@@ -117,7 +118,26 @@ class Toolbox:
         return (f"Last {len(done)} finished games: {won} won, {sum(g['result'] == '1/2-1/2' for g in done)} drawn.\n"
                 + "".join(f"- Against {opp.name(r['opponent'], r['level'], self.ctrl.llm.model)}: {r['won']} won, {r['drawn']} drawn, {r['lost']} lost.\n" for r in p["rivals"])
                 + ("\n".join(rows) or "No game of five or more moves is finished, so there are no rates yet.")
+                + "\nHabits:\n" + ("\n".join("- " + h.text() for h in self.habits()) or "None on record.")
                 + f"\nSuggested focus: {p['focus_label']}.\nPractice: {p['due']} due today, {p['waiting']} scheduled, {p['fixed']} retired.")
+
+    def record(self, theme):
+        """His history with one kind of mistake, and how fast he played this time."""
+        c = self.ctrl
+        h = Habit(c.store, c.game["id"], theme)
+        now = h.here[0]["seconds"] if h.here else None
+        pace = f" This time he took {now:.0f} s; his usual is {h.usual:.0f} s." if h.usual and now is not None else ""
+        return h.text() + pace
+
+    def habits(self):
+        c = self.ctrl
+        if not c.game:
+            return []
+        return [h for h in (Habit(c.store, c.game["id"], t) for t in cl.THEMES) if h.rows]
+
+    def habits_here(self):
+        """The kinds of mistake made in this game, with their history. Small inaccuracies do not count."""
+        return [h for h in self.habits() if any(r["severity"] != "inaccuracy" for r in h.here)]
 
     def find_mistakes(self, theme="", limit=5):
         if theme and theme not in cl.THEMES:

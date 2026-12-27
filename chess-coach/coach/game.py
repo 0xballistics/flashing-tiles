@@ -8,6 +8,7 @@ import chess
 
 from . import chesslogic as cl
 from . import opponents as opp
+from .habits import Habit, moment
 from .llm import describe, schema
 from .physical import BoardLink, Refused
 
@@ -28,7 +29,8 @@ class Controller:
         self.game, self.board, self.feedback, self.say = None, chess.Board(), None, None
         self.last_boards, self.known, self.clock = [], [], time.time()
         self.version = int(time.time())  # the revision: grows with every change, also across restarts
-        self.marks, self.marks_id, self.notify = [], 0, lambda kind, text: None
+        self.marks, self.marks_id, self.notify = [], 0, lambda kind, text, theme="": None
+        self.warned = set()  # habits the coach has already been woken for in this game
         self.went_on, self.background, self.seq, self.listeners = False, False, 0, set()
         self.link = BoardLink(self)
         self.resume()
@@ -139,6 +141,7 @@ class Controller:
                                     start_fen=fen)
             self.game = self.store.one("SELECT * FROM games WHERE id=?", gid)
             self.board, self.feedback, self.say, self.last_boards, self.known = chess.Board(fen), None, None, [], []
+            self.warned = set()
             self.changed()
             self.clock = time.time()
             self.notify("new", f"A new game started. The player has {color}. Opponent: {self.opponent_name()}. "
@@ -213,7 +216,7 @@ class Controller:
             self.known = [before.san(j["best"])]
             self.finish_if_over()
             if self.active() and self.held():
-                self.notify("held", f"The player played {san}. The game is paused and they are deciding whether to take it back.")
+                self.notify("held", f"The player played {san}. The game is paused and they are deciding whether to take it back.", theme)
             self.touch()
             self.advance()
             return self.feedback
@@ -261,10 +264,19 @@ class Controller:
             self.say = {"san": san, "by": label, "error": error}
             self.clock = time.time()
             self.finish_if_over()
-            if self.active() and self.feedback and not self.serious():  # a held mistake was already reported
-                self.notify("round", f"The player played {self.feedback['san']} and the opponent replied {san}.")
+            self.watch(san)
             self.touch()
             self.advance()
+
+    def watch(self, san):
+        """Wake the coach before a move only if this position invites a mistake the player keeps making. Once per habit and game."""
+        if not self.active():
+            return
+        for theme in moment(self.board):
+            if theme not in self.warned and Habit(self.store, self.game["id"], theme).strong:
+                self.warned.add(theme)
+                self.notify("habit", f"The opponent played {san}. It is the player's move, and this position invites a mistake he keeps making.", theme)
+                return
 
     def choose(self, board, who, level):
         if who == "maia":

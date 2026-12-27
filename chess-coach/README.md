@@ -61,7 +61,9 @@ Anything sent about an older revision is refused.
 
 - It is one continuing conversation, run by the Claude Agent SDK. The SDK saves it, resumes it after a restart, and shortens it when it gets long.
 - It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice. With Docker, copy it out and back with `docker compose cp coach:/data/coach/CLAUDE.md .`.
-- It hears about every move and decides whether to speak. If it talks too much or too little, tell it.
+- It is silent unless you write to it or it has something specific to say. The app wakes it only after a mistake or blunder, before a move that invites one of your habits (once per habit and game), and after a game with mistakes, when it updates its notes. Ordinary moves never reach it, which also saves money.
+- A habit is one kind of mistake made in at least 3 of your last 10 games. The app counts these and what they have in common, such as playing too fast. The coach gets the counts and does not have to guess.
+- Unasked, it is held to about 35 words, and a claim the app cannot confirm is not shown. The limits are at the top of `coach/agent.py` and `coach/habits.py`.
 - It can use six tools and nothing else: see the board, analyse with Stockfish, read your statistics, look up your mistakes, mark the board and update its notes. It has no shell, web or file access.
 - To start over, stop the app and delete `data/coach`.
 
@@ -71,6 +73,7 @@ Anything sent about an older revision is refused.
 |---|---|
 | `coach/agent.py` | Connects the Agent SDK to the chat panel. The coach's instructions are at the top |
 | `coach/tools.py` | The six tools |
+| `coach/habits.py` | Your recurring mistakes, and which positions invite them |
 | `coach/game.py` | Owns the position. Only legal moves get through |
 | `coach/physical.py` | What the board should show against what it sees |
 | `robot/` | The board's side: arm planner, driver, camera reader and simulator |

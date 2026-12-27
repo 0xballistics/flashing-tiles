@@ -23,7 +23,7 @@ For the board reader: `cd board-reader && python3 -m http.server 8002`, then ope
 ## Where it stands
 
 - Works: the app, the simulated robot, and the reader on computer-made photos.
-- Not tested yet: photos of the real board, and the coach with a real API key.
+- Not tested yet: photos of the real board.
 - Not built yet: the arm, and the link from a camera to the app.
 
 `board-reader/reader.js` is a copy of `chess-coach/robot/camera.py` in JavaScript. Change both together.

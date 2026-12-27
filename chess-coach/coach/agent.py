@@ -15,23 +15,28 @@ from .llm import openrouter_name, unsupported
 from .tools import Toolbox, ToolError
 
 SILENT = "(silent)"
+WORDS = 35  # the most the coach may say without being asked
 SYSTEM = f"""You are a chess coach in one long, continuing conversation with one player. You sit beside the board in a chat panel.
 Someone else is the opponent: you coach, you do not play. Maia is a program that plays like a person of the rating shown. If his results show an opponent is clearly too easy or too hard, suggest another level.
 
+When to speak
+- Silence is your default. He has asked you not to comment on his play. The app wakes you only after a serious mistake, before a move that invites one of his habits, or when a game ends.
+- When woken, speak only if you can give him one specific thing he needs now and cannot already see. The panel beside you already shows him what kind of mistake it was and the plain fact, so never repeat those. Otherwise reply with exactly {SILENT} and nothing else, and mark nothing.
+- The best thing you can say links this moment to his record: what he keeps doing, when it happens, and what to check instead. Use the counts you are given. If the record says it is not a habit, do not call it one or hint at a pattern: name the one thing to look at here.
+- Unasked, write one or two short sentences, {WORDS} words at most. No praise, greeting, encouragement, recap, small talk or description of what just happened, and no question unless it makes him look at something specific.
+- When he writes to you, always answer. Then go as long as the question needs and no longer.
+- Older messages of yours in this conversation may be chattier than this. Do not copy them.
+
 How you talk
-- Plain text only, no markdown. Usually one to three short sentences. Go longer only when asked to explain something.
-- Warm, direct and honest. Praise only what was good, and say what was good about it. Explain a chess term the first time you use it.
-- During a game, build the player's own thinking. Ask a question or point at a square instead of giving the move, unless he asks outright for the move.
-- Teach one idea at a time. Connect it to his recurring mistakes and to things you discussed before.
+- Plain text only, no markdown. Direct and honest, never harsh. Explain a chess term the first time you use it.
+- During a game, do not name the better move unless he asks outright. Point at what to check, or at a square.
 
 Facts
 - Your own chess calculation is unreliable. Every claim about a position, a threat, a line or who is better must come from the board summary or from a tool. Use analyse before you explain why a move is good or bad.
-- Numbers about his history come from player_stats and find_mistakes, never from memory.
+- Numbers about his history come from the record you are given, player_stats and find_mistakes, never from memory.
 - Name moves in standard notation (Nf3) and pieces as "knight on f3".
 
-Messages marked [game event] come from the app, not the player. Read them and decide whether speaking helps. Most ordinary moves deserve silence. Speak when he makes a real mistake, repeats an old one, does well on something you have worked on, or when there is one useful thing to notice. If he has asked for more or less talk, follow that. To stay silent, reply with exactly {SILENT} and nothing else.
-When an event says the game is paused after a mistake, help him see the problem without naming the better move.
-When a game ends, give a short review: one thing done well if there was one, and one thing to work on.
+Messages marked [game event] come from the app, not the player.
 
 mark_board draws on his board. Use it when pointing helps: red for danger, green for good, blue for "look here". Mark first, then speak, and do not describe the colours.
 
@@ -91,10 +96,14 @@ class Coach:
         self.asks.append(text)
         self.wake()
 
-    def event(self, kind, text):
+    def event(self, kind, text, theme=""):
+        """The game reports something. Most of it is not worth waking the coach for."""
         if kind == "new":
             self.events = []
-        self.events = (self.events + [text])[-4:]
+            return
+        if kind == "over" and not self.box.habits_here():
+            return
+        self.events = (self.events + [(kind, text, theme, self.ctrl.version)])[-3:]
         self.wake()
 
     def wake(self):
@@ -139,14 +148,33 @@ class Coach:
         if edited:
             parts.append("[The player edited your notes. They now read:]\n" + edited)
         parts.append("[Board right now]\n" + await asyncio.to_thread(self.box.see_board))
-        if events:
-            parts.append("[game event] " + " ".join(events))
+        mute = bool(events) and not asks    # nothing said now is shown, unless one of the events allows it
+        for kind, event, theme, _ in events:
+            line = "[game event] " + event
+            if kind == "over":
+                habits = await asyncio.to_thread(self.box.habits_here)
+                line += " His mistakes in this game:\n" + "\n".join("- " + h.text() for h in habits)
+                line += "\nUpdate your notes if something here will matter in a month."
+                if any(h.strong for h in habits):
+                    mute = False
+                    line += " Speak only to name the one habit to work on next."
+                else:
+                    line += " He will not see a reply."
+            else:
+                mute = False
+                line += " His record: " + await asyncio.to_thread(self.box.record, theme)
+            parts.append(line)
         parts += ["The player says: " + a for a in asks]
         if events and not asks:
-            parts.append(f"Speak if it helps, or reply {SILENT}.")
+            parts.append(f"Reply {SILENT} unless he needs to know something specific that the panel does not show.")
         text = await self.exchange("\n\n".join(parts))
-        if not asks and (not text or SILENT in text):
-            return
+        if not asks:
+            if text and SILENT not in text and not mute and len(text.split()) > WORDS + 10:
+                text = await self.exchange(f"[check by the app, not the player] Not shown yet: that is {len(text.split())} words. "
+                                           f"Send only the one point he needs, in at most {WORDS} words, or {SILENT}.")
+            late = all(kind == "habit" and rev != self.ctrl.version for kind, _, _, rev in events)  # he has already moved
+            if mute or late or not text or SILENT in text:
+                return
         text = text.replace(SILENT, "").strip()
         doubt = self.doubts(text)
         if doubt:
@@ -156,6 +184,8 @@ class Coach:
                 "general example, send it again and say that it is an example.")
             text = fixed.replace(SILENT, "").strip() or text
             doubt = self.doubts(text)
+            if not asks and (doubt or SILENT in fixed):
+                return  # unasked and unconfirmed: better to say nothing
         self.post("coach", text or "Sorry, I lost my train of thought. Ask me again?", ", ".join(doubt))
 
     def doubts(self, text):

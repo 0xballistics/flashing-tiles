@@ -163,7 +163,7 @@ function coachCard() {
   }
   const waiting = state.phase === 'opponent';   // same layout as your turn, so the page stays still
   c.append(el('h2', {textContent: waiting ? 'Opponent is thinking' : s ? `Opponent played ${s.san}` : 'Your move'}));
-  if (f) c.append(el('p', {cls: f.severity, textContent: f.fact ? `${f.san}: ${f.fact}` : f.best_was ? `${f.san} was the best move.` : `${f.san} was fine.`}));
+  if (f?.fact) c.append(el('p', {cls: f.severity, textContent: `${f.san}: ${f.fact}`}));   // good moves need no comment
   if (wood && state.phase === 'your_move') c.append(el('p', {cls: 'quiet', textContent: 'Move on the physical board, then press its button.'}));
   if (hintText) c.append(el('p', {}, el('b', {textContent: 'Hint: '}), hintText));
   const labels = ['Give me a hint', 'Which piece?', 'Show the move'];
