@@ -6,6 +6,7 @@ This module only connects it to the chess tools and to the chat panel. What the 
 import asyncio
 import datetime as dt
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -50,20 +51,27 @@ SPECS = [
 ]
 
 
+def label(model):
+    """anthropic/claude-sonnet-5.6 is Sonnet 5.6 on the button."""
+    return re.sub(r"(\d)-(\d)", r"\1.\2", model.split("/")[-1].removeprefix("claude-")).replace("-", " ").title()
+
+
 class Coach:
     def __init__(self, ctrl, home, budget):
         self.ctrl, self.store, self.budget = ctrl, ctrl.store, budget
         self.home = home / "coach"
         self.home.mkdir(parents=True, exist_ok=True)
         self.box = Toolbox(ctrl, self.home)
-        self.model = os.environ.get("COACH_MODEL") or "claude-opus-5-6"
+        self.strong = os.environ.get("COACH_MODEL") or "claude-opus-5-6"    # reviews and studying a finished game
+        self.light = os.environ.get("PLAY_MODEL") or "claude-sonnet-5-6"    # during a game, unless the player asks for the strong one
         self.router, self.direct = os.environ.get("OPENROUTER_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
         if self.router:
-            self.model = openrouter_name(self.model)
+            self.strong, self.light = openrouter_name(self.strong), openrouter_name(self.light)
+        self.model = self.light
         self.on = bool(self.router or self.direct)
         self.status, self.error, self.seen = "idle" if self.on else "off", None, ""
         self.events, self.asks = [], []
-        self.client, self.cost_seen, self.unsent = None, 0.0, ""
+        self.client, self.cost_seen, self.using, self.unsent = None, 0.0, "", ""
         self.loop = None
         if self.on:
             ctrl.notify = self.event
@@ -75,14 +83,19 @@ class Coach:
         self.store.insert("chat", at=dt.datetime.now().isoformat(timespec="seconds"), who=who, text=text, doubt=doubt)
         self.ctrl.touch()
 
-    def ask(self, text):
+    def ask(self, text, mistake=None):
+        """The player writes. `mistake` is the one on his screen, when he is in a game review."""
         self.post("you", text)
-        self.asks.append(text)
+        self.asks.append((text, mistake))
         self.wake()
+
+    def use_strong(self, on):
+        self.store.put("play_strong", "1" if on else "")
+        self.ctrl.touch()
 
     def event(self, kind, text):
         """The coach hears about everything. Whether it is worth a word is its own decision."""
-        self.events = (self.events + [text])[-6:]
+        self.events = (self.events + [(kind, text)])[-6:]
         self.wake()
 
     def wake(self):
@@ -96,7 +109,8 @@ class Coach:
     def state(self, after=0):
         """The conversation since message number `after`."""
         rows = self.store.rows("SELECT * FROM (SELECT * FROM chat WHERE id>? ORDER BY id DESC LIMIT 100) ORDER BY id", after)
-        return {"messages": rows, "status": self.status, "seen": self.seen, "error": self.error, "model": self.model,
+        return {"messages": rows, "status": self.status, "seen": self.seen, "error": self.error,
+                "light": label(self.light), "strong": label(self.strong), "use_strong": bool(self.store.get("play_strong")),
                 "spent": round(self.budget.shown(), 2), "limit": self.budget.limit}
 
     # The coach's own thread ---------------------------------------------------
@@ -129,11 +143,16 @@ class Coach:
         if edited:
             parts.append("[The player edited your notes. They now read:]\n" + edited)
         parts.append("[Board right now]\n" + await asyncio.to_thread(self.box.see_board))
-        parts += ["[game event] " + e for e in events]
+        parts += ["[game event] " + e for _, e in events]
+        viewing = next((m for _, m in reversed(asks) if m), None)
+        if viewing:
+            parts.append("[On his screen: a game review]\n" + await asyncio.to_thread(self.box.viewing, viewing))
+        study = viewing or any(kind == "over" for kind, _ in events) or self.store.get("play_strong")
+        self.model = self.strong if study else self.light
         if self.unsent:
             parts.append(f"[from the app] He did not see your last message, because he had already moved: {self.unsent!r}. Say it now only if it still matters.")
             self.unsent = ""
-        parts += ["The player says: " + a for a in asks]
+        parts += ["The player says: " + a for a, _ in asks]
         rev = self.ctrl.version
         text = await self.exchange("\n\n".join(parts))
         if not asks and (not text or SILENT in text):
@@ -159,6 +178,9 @@ class Coach:
 
     async def exchange(self, prompt):
         await self.connect()
+        if self.using != self.model:
+            await self.client.set_model(self.model)
+            self.using = self.model
         await self.client.query(prompt)
         result = None
         async for m in self.client.receive_response():
@@ -183,7 +205,7 @@ class Coach:
             try:
                 await client.connect()
                 await client.get_server_info()
-                self.client, self.cost_seen = client, 0.0
+                self.client, self.cost_seen, self.using = client, 0.0, self.model
                 return
             except Exception:
                 try:

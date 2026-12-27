@@ -65,6 +65,11 @@ class Level(BaseModel):
 
 class Question(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    mistake: int | None = None   # the one on screen, in a game review
+
+
+class Choice(BaseModel):
+    strong: bool
 
 
 def create_app(ctrl, coach, token):
@@ -191,7 +196,12 @@ def create_app(ctrl, coach, token):
             raise Rejected("Add an API key to .env to talk to the coach.")
         if not coach.budget.ok():
             raise Rejected("The monthly spending limit is reached. Raise MONTHLY_LIMIT_USD in .env to go on.")
-        coach.ask(q.text.strip())
+        coach.ask(q.text.strip(), q.mistake)
+        return {}
+
+    @app.post("/api/coach/model")
+    def coach_model(c: Choice):
+        coach.use_strong(c.strong)
         return {}
 
     @app.get("/api/progress")

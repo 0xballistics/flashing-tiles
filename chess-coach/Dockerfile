@@ -12,8 +12,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY coach coach
 COPY robot robot
-RUN useradd -r coach && mkdir /data && chown coach /data
-USER coach
+USER 1000
 ENV HOST=0.0.0.0 PORT=8000 COACH_DATA=/data HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
-VOLUME /data
 CMD ["python", "-m", "coach"]

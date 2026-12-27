@@ -9,8 +9,9 @@ services:
       - path: .env
         required: false
     volumes:
-      - history:/data            # your games and progress survive rebuilds
+      - ./data:/data             # your games, the coach's notes and its conversation. Git ignores this folder
       - ./coach/rules.md:/app/coach/rules.md:ro   # edit it, then: docker compose restart coach
+    user: "${PUID:-1000}:${PGID:-1000}"
     init: true
     restart: unless-stopped
     read_only: true
@@ -26,12 +27,10 @@ services:
     network_mode: "service:coach"
     depends_on: [coach]
     volumes:
-      - history:/data:ro         # to read the board token
+      - ./data:/data:ro          # to read the board token
+    user: "${PUID:-1000}:${PGID:-1000}"
     init: true
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-
-volumes:
-  history:

@@ -28,7 +28,9 @@ For the board reader: `cd board-reader && python3 -m http.server 8002`, then ope
 
 `board-reader/reader.js` is a copy of `chess-coach/robot/camera.py` in JavaScript. Change both together.
 
-## Work by others
+## Licence
+
+GPL-3.0, see [LICENSE](LICENSE). These parts come from others and keep their own licences:
 
 | Part | Licence |
 |---|---|

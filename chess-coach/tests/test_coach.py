@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from coach import chesslogic as cl
-from coach.agent import RULES, Coach
+from coach.agent import RULES, Coach, label
 from coach.app import create_app
 from coach.budget import Budget
 from coach.engine import Engine
@@ -405,6 +405,40 @@ def test_message_about_a_position_that_is_gone_is_offered_again(talk):
     time.sleep(.5)
     ctrl.play("d2d4"); ctrl.reply()
     assert settle(co) == [] and "Look at your knight." in str(api.bodies[-1]["messages"][-1])
+
+
+def models(api):
+    return [b["model"] for b in api.bodies]
+
+
+def test_light_model_in_play_strong_one_for_study(talk):
+    api, ctrl, co = talk(lambda b, last: [say("(silent)")])
+    ctrl.play("e2e4"); ctrl.reply()
+    settle(co)
+    assert set(models(api)) == {"anthropic/claude-sonnet-5.6"}
+    ctrl.resign()                                   # the study after a game
+    settle(co)
+    assert models(api)[-1] == "anthropic/claude-opus-5.6"
+    ctrl.new()
+    settle(co)
+    assert models(api)[-1] == "anthropic/claude-sonnet-5.6"
+    co.use_strong(True)                             # the button
+    ctrl.play("e2e4"); ctrl.reply()
+    settle(co)
+    assert models(api)[-1] == "anthropic/claude-opus-5.6" and co.state()["use_strong"]
+    assert label("anthropic/claude-opus-5.6") == "Opus 5.6" == label("claude-opus-5-6")
+
+
+def test_chat_in_a_review_knows_what_is_on_screen(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Nxe5 attacks the queen on d7, and Bxf8 comes at the end of the line.")])
+    mid = ctrl.store.add_mistake(game_id=ctrl.game["id"], ply=40, fen=REVIEWED, played="a3a4", best="f3e5", best_line="21. Nxe5 dxe5 22. Rxe5+ Kd8 23. Bxf8 Ba6",
+                                 fact="Your queen on a4 can now be taken.", win_drop=20, theme="hung_piece", severity="mistake", phase="middlegame")
+    settle(co)
+    co.ask("why is that a good move?", mid)
+    m = settle(co)[-1]
+    told = str(api.bodies[-1]["messages"][-3:])
+    assert "He played Qxa4" in told and REVIEWED in told and "better move" in told
+    assert m["doubt"] == "" and models(api)[-1] == "anthropic/claude-opus-5.6"
 
 
 def test_unasked_and_unconfirmed_claims_are_not_shown(talk):

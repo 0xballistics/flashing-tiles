@@ -247,7 +247,19 @@ function addMessage(m) {
   log.append(el('div', {cls: `msg ${m.who}`}, m.text, m.doubt && el('small', {textContent: `Could not confirm on the board: ${m.doubt}`})));
   if (atEnd || m.who === 'you') log.scrollTop = log.scrollHeight;
 }
+// Reviews always use the strong model. During a game you choose.
+function drawModels() {
+  const c = coach.state;
+  if (!c) return;
+  fill($('#models'), ...review ? [el('span', {cls: 'quiet', textContent: `${c.strong} for reviews`})] :
+    [[c.light, false], [c.strong, true]].map(([name, strong]) => {
+      const b = button(name, async () => { try { await api('coach/model', {strong}); } catch (e) { toast(e.message); } });
+      b.setAttribute('aria-pressed', c.use_strong === strong);
+      return b;
+    }));
+}
 function coachStatus(c) {
+  coach.state = c; drawModels();
   $('#coach-status').className = 'quiet ' + (c.error ? 'error' : c.status);
   $('#coach-status').textContent = c.status === 'thinking' ? 'Coach is thinking' : c.status === 'budget' ? 'Monthly limit reached. The coach is back next month, or when you raise the limit in .env.'
     : c.error ? `The coach could not answer: ${c.error}` : c.seen ? `Coach is watching. Last move seen: ${c.seen}` : 'Coach is ready';
@@ -274,7 +286,7 @@ async function send() {
   const box = $('#say'), text = box.value.trim();
   if (!text) return;
   box.value = ''; grow();
-  try { await api('coach', {text}); } catch (e) { box.value = text; toast(e.message); }
+  try { await api('coach', {text, mistake: review && picked ? picked.id : null}); } catch (e) { box.value = text; toast(e.message); }
 }
 const grow = () => { const t = $('#say'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 130) + 'px'; };
 $('#say').oninput = grow;
@@ -341,8 +353,9 @@ function setView(v, keep) {
 }
 function draw() {
   if (!state) return;
-  const chat = view === 'play' && !review && coach.on;
-  $('#chat').hidden = !chat; $('#side').className = chat && state.game && !setup ? '' : 'free';
+  const chat = view === 'play' && coach.on;
+  $('#chat').hidden = !chat; $('#side').className = chat && state.game && !setup && !review ? '' : 'free';
+  drawModels();
   under();
   if (view === 'play') drawPlay();
   else if (view === 'practice') drawPractice();

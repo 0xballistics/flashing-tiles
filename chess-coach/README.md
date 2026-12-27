@@ -11,7 +11,14 @@ Everything is included in the image, so Docker is all you need.
 
 The first start downloads Maia's model (about 21 MB). After changing `.env`, run `docker compose up -d` again. Without a key you can still play Maia and Stockfish, but the coach is off.
 
-Your games, the conversation and the coach's notes are in a Docker volume. To back them up: `docker compose cp coach:/data ./backup`. Never run `docker compose down -v` unless you want to delete them.
+Your games, the conversation and the coach's notes are in `data/`, next to this file. Git ignores that folder. To back them up, stop the app and copy it.
+
+An older version kept them in a Docker volume. To move them, run this once, after updating and before starting:
+
+```
+docker compose stop
+docker compose cp coach:/data/. data/
+```
 
 ## Start without Docker
 
@@ -59,8 +66,10 @@ Anything sent about an older revision is refused.
 
 ## The coach
 
+- Sonnet sits beside you during a game, and a button in the chat switches to Opus. Reviews, and the study after each game, always use Opus.
+- You can write to it during a review. It knows which mistake is on your screen.
 - It is one continuing conversation, run by the Claude Agent SDK. The SDK saves it, resumes it after a restart, and shortens it when it gets long.
-- It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice. With Docker, copy it out and back with `docker compose cp coach:/data/coach/CLAUDE.md .`.
+- It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice.
 - What it is told to do is in `coach/rules.md`, in plain words. Edit it, then run `docker compose restart coach`.
 - It sees every move, with the time you took and what the move cost, and decides whether to speak. The line under the chat shows the last move it has seen.
 - It can read the record of every game you have played, so it can find patterns over any span. It has read access only.
@@ -100,4 +109,4 @@ Anything sent about an older revision is refused.
 
 ## Licence
 
-The board is [Chessground](https://github.com/lichess-org/chessground) from Lichess, licensed GPL-3.0. That is fine for personal use. If you share the app, the GPL applies to it. [Maia-3](https://github.com/CSSLab/maia3) is AGPL-3.0 and runs as a separate program.
+The board is [Chessground](https://github.com/lichess-org/chessground) from Lichess, licensed GPL-3.0, and so is this app. [Maia-3](https://github.com/CSSLab/maia3) is AGPL-3.0 and runs as a separate program.

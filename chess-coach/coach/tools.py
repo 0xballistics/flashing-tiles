@@ -120,6 +120,26 @@ class Toolbox:
                 + ("\n".join(rows) or "No game of five or more moves is finished, so there are no rates yet.")
                 + f"\nSuggested focus: {p['focus_label']}.\nPractice: {p['due']} due today, {p['waiting']} scheduled, {p['fixed']} retired.")
 
+    def viewing(self, mistake):
+        """The mistake he has open in a game review."""
+        m = self.ctrl.store.one("SELECT * FROM mistakes WHERE id=?", mistake)
+        if not m:
+            return "The mistake on his screen is no longer in the record."
+        s, b = self.ctrl.shown(m), chess.Board(m["fen"])
+        self.remember(b, [chess.Move.from_uci(m["played"])])
+        line = b.copy(stack=False)
+        for san in re.sub(r"\d+\.+", " ", s["better_line"]).split():
+            try:
+                move = line.parse_san(san)
+            except ValueError:
+                break
+            self.remember(line, [move])
+            line.push(move)
+        self.remember(line)
+        return (f"Game {m['game_id']}, move {s['move_no']}, mistake {m['id']}.\n{describe(b)}\nHe played {s['played_san']}. {m['fact']}\n"
+                f"The review shows {s['better_san']} as the better move, with the line {s['better_line']}. " + (f"It tells him: {m['why']}" if m["why"] else "")
+                + "\nTo analyse this position, give its FEN. mark_board draws on the live game.")
+
     def query_history(self, sql):
         """Read anything in the record. Moves and positions in the answer count as shown to the coach."""
         try:
