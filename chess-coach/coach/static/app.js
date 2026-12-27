@@ -204,7 +204,8 @@ async function refreshReview() {   // moments arrive while the game is being stu
   if (!busy) draw();
 }
 function reviewCard() {
-  const c = el('div', {cls: 'card'}, el('h2', {textContent: 'Game review'})), id = review.game.id, now = coach.state?.studying || [];
+  const c = el('div', {cls: 'card'}, el('div', {cls: 'head'}, el('h2', {textContent: 'Game review'}),
+    picked && button(picked.kind === 'opponent' ? 'Show me' : 'Play it', () => openMoment(picked), 'primary', busy), button('Close', () => { review = picked = null; draw(); }))), id = review.game.id, now = coach.state?.studying || [];
   if (now.includes(id)) c.append(el('p', {cls: 'quiet', textContent: `${coach.state.strong} is studying this game. Moments appear here as it finds them.`}));
   else if (!review.game.studied && coach.on && review.game.ended) c.append(el('div', {cls: 'row'}, button(`Study with ${coach.state.strong}`, () => run(() => api('study/' + id, {})), '', busy)));
   if (!review.mistakes.length) c.append(el('p', {textContent: 'No clear mistakes in this game.'}));
@@ -212,9 +213,7 @@ function reviewCard() {
     el('ul', {cls: 'review'}, ...review.mistakes.map(m => el('li', {}, el('button', {type: 'button', ariaPressed: String(picked === m), onclick: () => { picked = m; draw(); }},
       el('b', {textContent: m.kind === 'opponent' ? `Move ${m.move_no}, opponent: ${m.played_san}` : `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: `${m.kind === 'missed' ? 'Missed: ' : ''}${m.label}`}))))));
   if (picked) c.append(picked.fact ? el('p', {textContent: picked.fact}) : '', el('p', {}, picked.kind === 'opponent' ? 'Their idea: ' : 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
-    el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}),
-    el('div', {cls: 'row'}, button(picked.kind === 'opponent' ? 'Show me' : 'Play it', () => openMoment(picked), 'primary', busy)));
-  c.append(button('Close review', () => { review = picked = null; draw(); }));
+    el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}));
   return c;
 }
 const openMoment = m => act('practice/open/' + m.id);
