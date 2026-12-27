@@ -210,6 +210,7 @@ function reviewCard() {
     picked && button(picked.kind === 'opponent' ? 'Show me' : 'Play it', () => openMoment(picked), 'primary', busy), button('Close', () => { review = picked = null; draw(); }))), id = review.game.id, now = coach.state?.studying || [];
   if (now.includes(id)) c.append(el('p', {cls: 'quiet', textContent: `${coach.state.strong} is studying this game. Moments appear here as it finds them.`}));
   else if (!review.game.studied && coach.on && review.game.ended) c.append(el('div', {cls: 'row'}, button(`Study with ${coach.state.strong}`, () => run(() => api('study/' + id, {})), '', busy)));
+  const cost = Object.values(review.cost || {}).reduce((a, b) => a + b, 0), names = {watch: 'watching', coach: 'coach', study: 'study', opponent: 'opponent'};
   const list = listed(), rest = review.mistakes.filter(m => !m.chosen).length;
   const more = rest > 0 && button(showAll ? 'Show fewer' : `Show all mistakes (${rest} more)`, () => { showAll = !showAll; if (!listed().includes(picked)) picked = listed()[0] || null; draw(); }, 'more');
   if (!list.length) c.append(el('p', {textContent: rest ? `${coach.state?.strong || 'The study'} found nothing in this game to work on.` : 'No clear mistakes in this game.'}), more || '');
@@ -218,6 +219,7 @@ function reviewCard() {
       el('b', {textContent: m.kind === 'opponent' ? `Move ${m.move_no}, opponent: ${m.played_san}` : `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: `${m.kind === 'missed' ? 'Missed: ' : ''}${m.label}`}))))));
   if (picked) c.append(picked.fact ? el('p', {textContent: picked.fact}) : '', el('p', {}, picked.kind === 'opponent' ? 'Their idea: ' : 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
     el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}));
+  if (cost) c.append(el('p', {cls: 'quiet', textContent: `This game cost $${cost.toFixed(2)}: ${Object.entries(review.cost).map(([k, v]) => `${names[k] || k} $${v.toFixed(3)}`).join(', ')}.`}));
   return c;
 }
 const openMoment = m => act('practice/open/' + m.id);
@@ -371,7 +373,7 @@ async function drawProgress() {
       el('thead', {}, el('tr', {}, ...['Opponent', 'Won', 'Drawn', 'Lost'].map((t, i) => el('th', {textContent: t, cls: i ? 'n' : ''})))),
       el('tbody', {}, ...p.rivals.map(r => el('tr', {}, el('td', {textContent: r.name}), ...[r.won, r.drawn, r.lost].map(n => el('td', {textContent: n, cls: 'n'})))))))),
     el('div', {cls: 'card'}, el('h2', {textContent: 'Recent games'}), el('div', {cls: 'scroll'}, el('table', {}, el('tbody', {}, ...p.games.map(g =>
-      el('tr', {}, el('td', {textContent: new Date(g.started).toLocaleDateString()}), el('td', {textContent: g.name}), el('td', {textContent: outcome(g)}), el('td', {textContent: `${g.n} ${g.n === 1 ? 'move' : 'moves'}`}),
+      el('tr', {}, el('td', {textContent: new Date(g.started).toLocaleDateString()}), el('td', {textContent: g.name}), el('td', {textContent: outcome(g)}), el('td', {textContent: `${g.n} ${g.n === 1 ? 'move' : 'moves'}`}), el('td', {textContent: g.cost ? `$${g.cost.toFixed(2)}` : '', cls: 'n'}),
         el('td', {cls: 'n'}, button('Review', () => openReview(g.id))))))))));
 }
 

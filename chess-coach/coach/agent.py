@@ -12,14 +12,16 @@ from pathlib import Path
 
 from claude_agent_sdk import (ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, create_sdk_mcp_server, tool)
 
-from .budget import ROUTER
-from .llm import openrouter_name, unsupported
+from .budget import ROUTER, price
+from .llm import LLM, openrouter_name, schema, unsupported
 from .study import scan
 from .tools import Toolbox, ToolError
 
 SILENT = "(silent)"
 RULES = Path(__file__).with_name("rules.md")  # everything the coach is told about its job, in plain words
 STUDY_RULES = Path(__file__).with_name("study.md")
+WATCH_RULES = Path(__file__).with_name("watch.md")
+RECENT = int(os.environ.get("RECENT_MESSAGES") or 20)   # how much of the chat a new conversation starts with
 
 
 def obj(required=(), **props):
@@ -82,12 +84,15 @@ class Coach:
         self.router, self.direct = os.environ.get("OPENROUTER_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
         if self.router:
             self.strong, self.light = openrouter_name(self.strong), openrouter_name(self.light)
+        # A small model reads the quiet moves and wakes the coach when something may be worth a word.
+        self.watcher = None if (os.environ.get("WATCH_MODEL") or "").lower() == "off" else LLM(budget, "WATCH", "claude-haiku-5-5", "watch")
         self.model = self.light
         self.on = bool(self.router or self.direct)
         self.status, self.error, self.seen = "idle" if self.on else "off", None, ""
         self.events, self.asks = [], []
         self.client, self.cost_seen, self.using, self.unsent = None, 0.0, "", ""
         self.loop, self.studying, self.to_study = None, None, []
+        self.quiet, self.to_watch, self.renew, self.fresh = [], [], False, False
         if self.on:
             ctrl.notify = self.event
             ctrl.notes = lambda: self.box.notes_path.read_text()[:4000]
@@ -117,10 +122,19 @@ class Coach:
         self.ctrl.touch()
 
     def event(self, kind, text):
-        """The coach hears about everything. Whether it is worth a word is its own decision."""
+        """The game reports something. Quiet moves go to the watcher, the rest straight to the coach."""
+        if kind == "new":
+            self.renew, self.quiet, self.to_watch, self.events = True, [text], [], []   # each game is a conversation of its own
+            return
         if kind == "over":
-            text += " It is now being studied, and the moments worth showing will appear in its review."
+            self.quiet.append(text + " It is now being studied, and the moments worth showing will appear in its review.")
             self.study(self.ctrl.game["id"])
+            return
+        if kind == "round" and self.watcher and self.watcher.on:
+            self.to_watch.append(text)
+            if self.loop:
+                self.loop.call_soon_threadsafe(self.watch_bell.set)
+            return
         self.events = (self.events + [(kind, text)])[-6:]
         self.wake()
 
@@ -144,7 +158,8 @@ class Coach:
     async def main(self):
         self.study_bell = asyncio.Event()
         self.loop, self.bell = asyncio.get_running_loop(), asyncio.Event()
-        studies = asyncio.create_task(self.studies())   # kept in a variable so that it is not collected
+        self.watch_bell = asyncio.Event()
+        beside = [asyncio.create_task(self.studies()), asyncio.create_task(self.watching())]   # kept, so that they are not collected
         if self.events or self.asks:
             self.bell.set()
         while True:
@@ -168,10 +183,22 @@ class Coach:
 
     async def turn(self, events, asks):
         parts = []
+        if self.renew:
+            self.renew = False
+            await self.drop()
+            self.store.put("session", "")
+        await self.connect()
+        if self.fresh:
+            self.fresh = False
+            parts.append(self.recent(len(asks)))
         edited = self.box.notes_edited()
         if edited:
             parts.append("[Your notes have changed. They now read:]\n" + edited)
         parts.append("[Board right now]\n" + await asyncio.to_thread(self.box.see_board))
+        quiet, self.quiet = self.quiet + self.to_watch, []
+        self.to_watch = []
+        if quiet:
+            parts.append("[game event] Since you last looked: " + " ".join(quiet))
         parts += ["[game event] " + e for _, e in events]
         viewing = next((m for _, m, _ in reversed(asks) if m), None)
         self.box.in_review = any(m or g for _, m, g in asks)
@@ -234,11 +261,47 @@ class Coach:
             await client.query(moves)
             async for m in client.receive_response():
                 if isinstance(m, ResultMessage):
-                    self.budget.add("coach", m.total_cost_usd or 0.0)
+                    real = price(self.strong, m.usage or {})
+                    self.budget.add("study", m.total_cost_usd if real is None else real, game)
                     if m.is_error:
                         raise RuntimeError(m.result or m.subtype)
         finally:
             await client.disconnect()
+
+    def recent(self, asked):
+        """The end of the chat, for a conversation that starts anew."""
+        rows = self.store.rows("SELECT * FROM (SELECT * FROM chat ORDER BY id DESC LIMIT ?) ORDER BY id", RECENT + asked)
+        rows = rows[:len(rows) - asked]
+        text = "\n".join(f"{m['at'][:16]} {'He' if m['who'] == 'you' else 'You'}: {m['text']}" for m in rows)
+        return "[A new conversation. " + (f"The end of your chat with him so far:]\n{text}" if rows else "You have not spoken with him yet.]")
+
+    async def watching(self):
+        while True:
+            await self.watch_bell.wait()
+            self.watch_bell.clear()
+            if not self.to_watch or not self.budget.ok():
+                continue
+            rounds, self.to_watch = self.to_watch, []
+            game = self.ctrl.game["id"]
+            look = await asyncio.to_thread(self.glance, rounds)
+            if self.ctrl.game["id"] != game:
+                continue
+            if look is None:
+                self.quiet += rounds
+            else:
+                self.events = (self.events + [("round", " ".join(rounds) + f" [The first look says: {look}]")])[-6:]
+                self.wake()
+            self.seen = "".join(self.ctrl.state()["moves"][-1:])
+            self.ctrl.touch()
+
+    def glance(self, rounds):
+        """The small model reads a quiet round. Returns what the coach should look at, or None."""
+        prompt = (f"The coach's notes about the player:\n{self.box.notes_path.read_text()}\n\nThe board:\n{self.box.see_board()}\n\n"
+                  f"The game so far, with what each of his moves cost him out of 100 and how long he took: {self.box.moves_so_far()}\n\nThe latest: {' '.join(rounds)}")
+        data = self.watcher.call(prompt, schema(look="yes or no", why="What to look at, in one sentence. Empty with a no."), WATCH_RULES.read_text(), self.ctrl.game["id"])
+        if data is None:
+            return "it could not be read, so judge for yourself"
+        return (data["why"].strip() or "worth a look") if data["look"].strip().lower().startswith("y") else None
 
     def doubts(self, text):
         return list(dict.fromkeys(unsupported(text, self.box.boards, self.box.sans)))
@@ -249,14 +312,15 @@ class Coach:
             await self.client.set_model(self.model)
             self.using = self.model
         await self.client.query(prompt)
-        result = None
+        result, game = None, (self.ctrl.game or {}).get("id")
         async for m in self.client.receive_response():
             if isinstance(m, ResultMessage):
                 result = m
         if result is None:
             raise RuntimeError("The coach stopped unexpectedly.")
         cost = result.total_cost_usd or 0.0  # running total for this connection
-        self.budget.add("coach", cost - self.cost_seen)
+        real = price(self.model, result.usage or {})   # the SDK does not know OpenRouter's names and overstates some prices
+        self.budget.add("coach", cost - self.cost_seen if real is None else real, game)
         self.cost_seen = max(cost, self.cost_seen)
         if result.is_error:
             raise RuntimeError(result.result or "; ".join(result.errors or []) or result.subtype)
@@ -272,7 +336,7 @@ class Coach:
             try:
                 await client.connect()
                 await client.get_server_info()
-                self.client, self.cost_seen, self.using = client, 0.0, self.model
+                self.client, self.cost_seen, self.using, self.fresh = client, 0.0, self.model, resume is None
                 return
             except Exception:
                 try:

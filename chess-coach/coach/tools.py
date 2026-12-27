@@ -1,5 +1,6 @@
 """What the coach can do. Each tool returns text; ToolError text goes back to the model so it can correct itself."""
 import hashlib
+import os
 import re
 import sqlite3
 
@@ -12,7 +13,7 @@ from .llm import SAN, describe
 from .physical import Refused
 from .store import READ_SECONDS
 
-NOTES_MAX = 8000
+NOTES_MAX = int(os.environ.get("NOTES_MAX") or 8000)   # characters; the whole file is read at the start of every conversation
 ANSWER_MAX = 24000
 FEN = re.compile(r"[1-8pnbrqkPNBRQK]+(?:/[1-8pnbrqkPNBRQK]+){7} [wb] \S+ \S+ \d+ \d+")
 FIRST_NOTES = "# Notes on this player\n"
@@ -154,6 +155,12 @@ class Toolbox:
         return (f"Game {m['game_id']}, move {s['move_no']}, mistake {m['id']}.\n{describe(b)}\nHe played {s['played_san']}. {m['fact']}\n"
                 f"The review shows {s['better_san']} as the better move, with the line {s['better_line']}. " + (f"It tells him: {m['why']}" if m["why"] else "")
                 + "\nTo analyse this position, give its FEN. mark_board draws on the live game or the practice board.")
+
+    def moves_so_far(self):
+        """The game as a list of moves, with what each of the player's cost him."""
+        g = self.ctrl.game
+        rows = self.ctrl.store.rows("SELECT * FROM moves WHERE game_id=? AND undone=0 ORDER BY ply", g["id"])
+        return ", ".join(m["san"] + (f" (cost {m['win_drop']:.0f}, {m['seconds'] or 0:.0f} s)" if m["by_player"] else "") for m in rows) or "none"
 
     # Practice board --------------------------------------------------------
     def practise(self, act, *a, **kw):

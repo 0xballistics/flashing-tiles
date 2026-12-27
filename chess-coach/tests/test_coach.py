@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from coach import chesslogic as cl
 from coach.agent import RULES, Coach, label
 from coach.app import create_app
-from coach.budget import Budget
+from coach.budget import Budget, price
 from coach.engine import Engine
 from coach import opponents as opp
 from coach.game import Controller, Rejected
@@ -32,7 +32,7 @@ class FakeLLM(LLM):
         super().__init__()
         self.client, self.answers, self.prompts = object(), list(answers), []
 
-    def call(self, prompt, shape, system=""):
+    def call(self, prompt, shape, system="", game=None):
         self.prompts.append(prompt)
         a = self.answers.pop(0) if self.answers else None
         return a(prompt) if callable(a) else a
@@ -399,7 +399,7 @@ def test_message_about_a_position_that_is_gone_is_offered_again(talk):
             return [say("(silent)")]
         time.sleep(1)
         return [say("Look at your knight.")]
-    api, ctrl, co = talk(slow)
+    api, ctrl, co = talk(slow, WATCH_MODEL="off")
     settle(co)
     ctrl.play("e2e4"); ctrl.reply()
     time.sleep(.5)
@@ -412,21 +412,91 @@ def models(api):
 
 
 def test_light_model_in_play_strong_one_for_study(talk):
-    api, ctrl, co = talk(lambda b, last: [say("(silent)")])
+    api, ctrl, co = talk(lambda b, last: [say("(silent)")], WATCH_MODEL="off")
     ctrl.play("e2e4"); ctrl.reply()
     settle(co)
     assert set(models(api)) == {"anthropic/claude-sonnet-5.6"}
-    ctrl.resign()                                   # the study after a game
-    settle(co)
-    assert models(api)[-1] == "anthropic/claude-opus-5.6"
-    ctrl.new()
-    settle(co)
-    assert models(api)[-1] == "anthropic/claude-sonnet-5.6"
     co.use_strong(True)                             # the button
-    ctrl.play("e2e4"); ctrl.reply()
+    ctrl.play("d2d4"); ctrl.reply()
     settle(co)
     assert models(api)[-1] == "anthropic/claude-opus-5.6" and co.state()["use_strong"]
     assert label("anthropic/claude-opus-5.6") == "Opus 5.6" == label("claude-opus-5-6")
+
+
+def watching(yes):
+    """A small model that answers `yes` to rounds in which this appears, and a coach that says what he was told."""
+    def script(body, last):
+        if "haiku" in body["model"]:
+            assert "The game so far" in last and "coach's notes" in last
+            hit = yes in last.split("The latest:")[1]
+            return [say('{"look": "%s", "why": "%s"}' % ("yes" if hit else "no", "The knight can jump in." if hit else ""))]
+        return [say("Look at that knight.")]
+    return script
+
+
+def quiet(co):
+    wait_for(lambda: not co.to_watch and co.seen and not co.events and co.status == "idle")
+    time.sleep(.3)
+
+
+def test_small_model_reads_quiet_moves_and_wakes_the_coach(talk):
+    api, ctrl, co = talk(watching("played d4"))
+    ctrl.play("e2e4"); ctrl.reply()
+    quiet(co)
+    assert set(models(api)) == {"anthropic/claude-haiku-5.5"} and settle(co) == [] and co.seen
+    ctrl.play("d2d4"); ctrl.reply()
+    wait_for(lambda: settle(co))
+    told = str(api.bodies[-1]["messages"])
+    assert api.bodies[-1]["model"] == "anthropic/claude-sonnet-5.6" and "The first look says: The knight can jump in." in told
+    assert "Since you last looked" in told and "The player played e4" in told          # it still learns every move
+
+
+def test_mistakes_and_messages_skip_the_small_model(talk):
+    api, ctrl, co = talk(watching("nothing"))
+    put(ctrl, HANGS_QUEEN)
+    ctrl.play("d1g4")
+    assert len(settle(co)) == 1
+    co.ask("hello?")
+    assert len(settle(co)) == 2 and set(models(api)) == {"anthropic/claude-sonnet-5.6"}
+
+
+def test_when_the_small_model_fails_the_coach_looks_himself(talk):
+    api, ctrl, co = talk(lambda b, last: 400 if "haiku" in b["model"] else [say("(silent)")])
+    ctrl.play("e2e4"); ctrl.reply()
+    wait_for(lambda: "anthropic/claude-sonnet-5.6" in models(api))
+    assert "judge for yourself" in str(api.bodies[-1]["messages"])
+
+
+def test_each_game_is_a_conversation_of_its_own(talk):
+    api, ctrl, co = talk(lambda b, last: [say("Noted: knights.")], WATCH_MODEL="off")
+    co.ask("I want to get better with knights")
+    settle(co)
+    first = ctrl.store.get("session")
+    co.ask("ok?")
+    settle(co)
+    assert ctrl.store.get("session") == first
+    ctrl.new()
+    co.ask("what did we say?")
+    settle(co)
+    b = api.bodies[-1]
+    assert ctrl.store.get("session") != first and sum(m["role"] == "assistant" for m in b["messages"]) == 0
+    told = str(b["messages"])
+    assert "He: I want to get better with knights" in told and "You: Noted: knights." in told and told.count("what did we say?") == 1
+
+
+def test_costs_use_real_prices_and_belong_to_a_game(talk):
+    def script(b, last):
+        return [use("player_stats")] if "stats" in last and "Suggested focus" not in last else [say("Done.")]
+    api, ctrl, co = talk(script)
+    co.ask("stats please")
+    settle(co)
+    cost = co.budget.of_game(ctrl.game["id"])
+    assert cost == {"coach": round(2 * (1000 * 2 + 50 * 10) / 1e6, 4)}                 # two requests to Sonnet, tool call included
+    assert price("anthropic/claude-opus-5.6", {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000}) == .2
+    assert price("vendor/other", {"input_tokens": 5}) is None
+    assert ctrl.review(ctrl.game["id"])["cost"] == cost or ctrl.teacher.budget is None
+    ctrl.store.run("UPDATE spend SET usd=100")
+    assert co.budget.shown() == 1.5 and co.budget.ok()                                  # OpenRouter's figure wins over the estimate
 
 
 def test_chat_in_a_review_knows_what_is_on_screen(talk):

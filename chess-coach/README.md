@@ -70,13 +70,15 @@ Anything sent about an older revision is refused.
 - You can write to it during a review. It knows which moment is on your screen.
 - After each game, Opus studies every move beside Stockfish's best lines. It picks the moments for the review: mistakes, better moves you missed, and what your opponent was up to. Stockfish and the record check each one before it is saved. This runs beside the chat. Older games have a button for it.
 - "Play it", or asking the coach to show you, opens a practice board where you play the position against Stockfish. The coach sees your moves and can step back or play a line for you to watch. These moves are kept apart from your games.
-- It is one continuing conversation, run by the Claude Agent SDK. The SDK saves it, resumes it after a restart, and shortens it when it gets long.
-- It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice.
-- What it is told to do is in `coach/rules.md`, in plain words. Edit it, then run `docker compose restart coach`.
-- It sees every move, with the time you took and what the move cost, and decides whether to speak. The line under the chat shows the last move it has seen.
+- The conversation runs on the Claude Agent SDK, which saves it, resumes it after a restart, and shortens it when it gets long.
+- It keeps notes about you in `data/coach/CLAUDE.md`, up to 8,000 characters. When they are full, it has to merge or drop something. You can edit that file, and the coach will notice.
+- What it is told to do is in `coach/rules.md`, in plain words. `watch.md` and `study.md` do the same for the other two jobs. Edit them, then run `docker compose restart coach`.
+- A small model (Haiku) reads every quiet move, with the coach's notes, and wakes the coach when something may be worth a word. Mistakes and your messages go straight to the coach. The coach learns every move, also the quiet ones, the next time it looks.
+- Each game is a new conversation. It starts with the coach's notes and your last messages, which keeps the cost of a move from growing with every game.
 - It can read the record of every game you have played, so it can find patterns over any span. It has read access only.
 - Unasked messages that name a move or piece position the app cannot confirm are not shown.
 - It can see the board, analyse with Stockfish, query the game history, read your statistics, look up your mistakes, run the practice board, mark the board and update its notes. Nothing else. It has no shell, web or file access.
+- A review shows what the game cost. The models, the length of the notes and the number of messages carried over are settings in `.env`.
 - To start over, stop the app and delete `data/coach`.
 
 ## What does what
@@ -101,7 +103,7 @@ Anything sent about an older revision is refused.
 ## Limits
 
 - The app checks the moves and piece positions the coach names. If one cannot be confirmed after a second try, the message is shown with a warning. It cannot check general advice.
-- Spending is OpenRouter's own monthly figure for the key. With an Anthropic key it is an estimate.
+- Monthly spending is OpenRouter's own figure for the key. The cost of a game, and the total with an Anthropic key, are worked out from the price list in `coach/budget.py`.
 - Maia's ratings are Lichess blitz ratings, which differ from Chess.com or over-the-board ones. Gentle, Steady and Sharp only cap how much is given away per move (3, 1.5 or 0.5 pawns).
 - The camera sees colours, not piece types. If two pieces of the same colour are swapped by hand, nothing notices.
 - Forks, pins and other tactics count as "Other mistake" for now.

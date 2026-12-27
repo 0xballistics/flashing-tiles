@@ -32,7 +32,7 @@ class Controller:
         self.version = int(time.time())  # the revision: grows with every change, also across restarts
         self.marks, self.marks_id, self.notify = [], 0, lambda kind, text: None
         self.went_on, self.background, self.seq, self.listeners = False, False, 0, set()
-        self.teacher, self.notes = LLM(opponents.llm.budget, "COACH"), lambda: ""
+        self.teacher, self.notes = LLM(opponents.llm.budget, "COACH", who="study"), lambda: ""
         self.link, self.practice = BoardLink(self), Practice(self)
         self.resume()
 
@@ -286,10 +286,10 @@ class Controller:
         allowed = {board.san(l["move"]): l["move"] for l in cands} if teaching else {board.san(m): m for m in board.legal_moves}
         prompt = self.reply_prompt(board, cands, allowed, teaching)
         shape = schema(move="Your move, copied exactly from the list.")
-        data = self.llm.call(prompt, shape)
+        data = self.llm.call(prompt, shape, game=self.game["id"])
         move = self.match(allowed, data)
         if data and move is None:
-            data = self.llm.call(prompt + f"\n\n{data['move']!r} is not in the list. Choose one that is.", shape)
+            data = self.llm.call(prompt + f"\n\n{data['move']!r} is not in the list. Choose one that is.", shape, game=self.game["id"])
             move = self.match(allowed, data)
         if data is None:
             raise RuntimeError(self.llm.error or "No API key.")
@@ -352,7 +352,7 @@ class Controller:
         # Once a game has been studied, the study decides what is worth showing. Until then it is the five costliest mistakes.
         ms = [{**self.shown(m), "chosen": bool(m["title"]) or not g["studied"] and i < 5} for i, m in enumerate(ms)]
         total = self.store.one("SELECT count(*) n FROM mistakes WHERE game_id=?", gid)["n"]
-        return {"game": g, "name": opp.name(g["opponent"], g["level"], self.llm.model), "moves": n, "mistakes": sorted(ms, key=lambda m: m["ply"]), "total": total}
+        return {"game": g, "name": opp.name(g["opponent"], g["level"], self.llm.model), "moves": n, "cost": self.teacher.budget.of_game(gid) if self.teacher.budget else {}, "mistakes": sorted(ms, key=lambda m: m["ply"]), "total": total}
 
     def shown(self, m):
         """A mistake as the review shows it. `better` is the move to learn from, or Stockfish's first choice until one is picked."""

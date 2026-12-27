@@ -10,7 +10,10 @@ services:
         required: false
     volumes:
       - ./data:/data:z           # your games, the coach's notes and its conversation. Git ignores this folder
-      - ./coach/rules.md:/app/coach/rules.md:ro,z   # edit it, then: docker compose restart coach
+      # What each model is told. Edit them, then: docker compose restart coach
+      - ./coach/rules.md:/app/coach/rules.md:ro,z
+      - ./coach/watch.md:/app/coach/watch.md:ro,z
+      - ./coach/study.md:/app/coach/study.md:ro,z
     init: true
     restart: unless-stopped
     read_only: true

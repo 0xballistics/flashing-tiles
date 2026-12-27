@@ -43,6 +43,8 @@ class Store:
             for column in ("kind TEXT DEFAULT 'mistake'", "title TEXT", "goal TEXT", "mate_in INTEGER DEFAULT 0"):  # moments from the study of a game
                 self.run(f"ALTER TABLE mistakes ADD COLUMN {column}")
             self.run("ALTER TABLE games ADD COLUMN studied TEXT")
+        if "game_id" not in [c["name"] for c in self.rows("PRAGMA table_info(spend)")]:
+            self.run("ALTER TABLE spend ADD COLUMN game_id INTEGER")
 
     def rows(self, sql, *a):
         with self.lock:
@@ -115,7 +117,8 @@ class Store:
     # Profile --------------------------------------------------------------
     def progress(self):
         """Mistakes per finished game, last five games against the five before."""
-        games = self.rows("""SELECT g.*, (SELECT count(*) FROM moves m WHERE m.game_id=g.id AND by_player=1 AND undone=0) n
+        games = self.rows("""SELECT g.*, (SELECT count(*) FROM moves m WHERE m.game_id=g.id AND by_player=1 AND undone=0) n,
+          (SELECT sum(usd) FROM spend s WHERE s.game_id=g.id) cost
           FROM games g WHERE ended IS NOT NULL ORDER BY g.id DESC""")
         counted = [g for g in games if g["n"] >= 5]
 

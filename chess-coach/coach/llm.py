@@ -5,11 +5,12 @@ import re
 
 import chess
 
+from .budget import price
+
 SAN = re.compile(r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|[a-h]x[a-h][1-8](?:=[QRBN])?|[a-h][18]=[QRBN])")
 PIECE_ON = re.compile(r"\b(king|queen|rook|bishop|knight|pawn) (?:on|at) ([a-h][1-8])\b", re.I)
 
 SYSTEM = "You are playing a game of chess. Reply only with your move, copied exactly from the list you are given."
-PRICE = (4e-6, 20e-6)  # USD per token in and out. Opus 5.6 rates, used only for the local spending estimate
 
 
 def unsupported(text, boards, known=()):
@@ -43,9 +44,9 @@ def openrouter_name(model):
 
 
 class LLM:
-    def __init__(self, budget=None, role="OPPONENT"):
-        self.budget, self.role = budget, role.lower()
-        self.model = os.environ.get(role + "_MODEL") or "claude-opus-5-6"
+    def __init__(self, budget=None, role="OPPONENT", model="claude-opus-5-6", who="opponent"):
+        self.budget, self.who = budget, who
+        self.model = os.environ.get(role + "_MODEL") or model
         self.effort = os.environ.get(role + "_EFFORT") or "low"
         self.client, self.error, self.structured = None, None, True
         router, direct = os.environ.get("OPENROUTER_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
@@ -71,13 +72,11 @@ class LLM:
                     messages=[{"role": "user", "content": prompt}], **common,
                     output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": shape}})
             except anthropic.BadRequestError:
-                if not self.model.count("/"):
-                    raise
-                self.structured = False  # this OpenRouter model or provider lacks the option, so ask in words
+                self.structured = False  # this model or provider lacks the option, so ask in words
         ask = f"{prompt}\n\nReply with only a JSON object matching this schema:\n{json.dumps(shape)}"
         return self.client.messages.create(messages=[{"role": "user", "content": ask}], **common)
 
-    def call(self, prompt, shape, system=SYSTEM):
+    def call(self, prompt, shape, system=SYSTEM, game=None):
         """One structured call. Returns a dict, or None on any failure so the game carries on."""
         if not self.on:
             return None
@@ -87,7 +86,7 @@ class LLM:
         try:
             r = self._send(prompt, shape, system)
             if self.budget:
-                self.budget.add(self.role, r.usage.input_tokens * PRICE[0] + r.usage.output_tokens * PRICE[1])
+                self.budget.add(self.who, price(self.model, r.usage), game)
             text = "".join(b.text for b in r.content if b.type == "text")
             data = json.loads(text[text.index("{"):text.rindex("}") + 1])
             if not all(isinstance(data.get(k), str) for k in shape["required"]):

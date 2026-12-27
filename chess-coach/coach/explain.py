@@ -74,7 +74,7 @@ def explain(engine, llm, mistake, notes=""):
     shape = schema(move="The move, copied exactly from the list.", why="The explanation, for him to read.")
     ask = prompt
     for _ in range(2):
-        data = llm.call(ask, shape, SYSTEM)
+        data = llm.call(ask, shape, SYSTEM, mistake["game_id"])
         if not data:
             return None
         move = next((s for s in options if s.rstrip("+#") == data["move"].strip().rstrip("+#!?")), None)
