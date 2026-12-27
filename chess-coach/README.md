@@ -91,7 +91,7 @@ Anything sent about an older revision is refused.
 
 ## Tests
 
-`pip install pytest httpx`, then `python -m pytest`. They run the real Agent SDK against a stand-in model, so no key is needed. To include the test of the real Maia engine, set `MAIA_CHECKPOINT` to `data/maia/maia3-5m.pt`.
+`pip install pytest httpx`, then `python -m pytest`. They run the real Agent SDK against a stand-in model, so no key is needed. `tests/test_page.py` also needs `pip install playwright && playwright install chromium`, and is skipped without it. To include the test of the real Maia engine, set `MAIA_CHECKPOINT` to `data/maia/maia3-5m.pt`.
 
 ## Licence
 

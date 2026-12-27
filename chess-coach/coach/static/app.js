@@ -7,10 +7,26 @@ const el = (tag, props = {}, ...kids) => {
   e.append(...kids.filter(k => k != null && k !== false));
   return e;
 };
+// Change only what differs, so nothing on the page is rebuilt for no reason.
+function morph(old, next) {
+  if (old.nodeName !== next.nodeName || old.nodeName === 'FORM') return old.replaceWith(next);
+  if (old.nodeType === Node.TEXT_NODE) { if (old.data !== next.data) old.data = next.data; return; }
+  for (const {name} of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
+  for (const {name, value} of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  old.onclick = next.onclick;
+  fill(old, ...next.childNodes);
+}
+function fill(box, ...kids) {
+  const now = [...box.childNodes], next = kids.filter(k => k != null && k !== false && k !== '');
+  next.forEach((k, i) => i < now.length ? morph(now[i], typeof k === 'string' ? new Text(k) : k) : box.append(k));
+  now.slice(next.length).forEach(k => k.remove());
+}
 const button = (text, onclick, cls = '', disabled = false) => el('button', {type: 'button', textContent: text, onclick, cls, disabled});
 
 let view = 'play', state = null, busy = false, setup = false;
 let hintLevel = 0, hintText = '', exercise = null, result = null, review = null, picked = null;
+let pending = false;   // you have moved and the server has not answered yet: the board keeps your move
+let shown = null;      // the position last put on the board, or null once you have moved a piece
 
 const ground = Chessground($('#board'), {
   animation: {duration: 180}, highlight: {lastMove: true, check: true}, premovable: {enabled: false},
@@ -33,17 +49,18 @@ function toast(text) {
 }
 async function run(fn) {
   if (busy) return;
-  busy = true; draw();
+  busy = true;
+  if (!pending) draw();
   try { await fn(); }
   catch (e) { toast(e instanceof TypeError ? 'The coach program is not running. Start it again.' : e.message); }
-  busy = false; draw();
+  busy = pending = false; draw();
 }
 // The server owns the game. This page only shows the newest state it has been sent.
 function take(next) {
   if (state && next.seq < state.seq && next.rev <= state.rev) return;
   const moved = !state || next.rev !== state.rev;
   if (!moved) next.hintSquares = state.hintSquares;
-  if (moved) { hintLevel = 0; hintText = ''; }
+  if (moved) { hintLevel = 0; hintText = ''; pending = false; }
   const ended = state?.active && !next.active;
   state = next;
   if (ended) refreshDue();
@@ -57,28 +74,34 @@ const refreshDue = async () => {
 
 // Board --------------------------------------------------------------------
 function show(fen, {turn, dests, onMove, orientation, last, check, arrows = [], shades = []}) {
+  if (pending) return;
   ground.set({
-    fen, orientation, turnColor: turn, lastMove: last || undefined, check: !!check,
+    ...(fen === shown ? {} : {fen}), orientation, turnColor: turn, lastMove: last || undefined, check: !!check,
     viewOnly: false, highlight: {custom: new Map(shades)},
     movable: {free: false, color: onMove ? turn : undefined, dests: new Map(Object.entries(onMove ? dests : {})),
-      showDests: true, events: {after: (a, b) => onMove && moved(fen, a, b, onMove)}},
+      showDests: true, events: {after: (a, b) => onMove && moved(a, b, onMove)}},
   });
+  shown = fen;
   ground.setAutoShapes(arrows);
 }
-async function moved(fen, from, to, onMove) {
-  const piece = ground.state.pieces.get(to);
+async function moved(from, to, onMove) {
+  const piece = ground.state.pieces.get(to), rev = state.rev;
   let promo = '';
+  pending = true; shown = null;
+  ground.set({movable: {color: undefined}, highlight: {custom: new Map()}});
+  ground.setAutoShapes([]);
   if (piece?.role === 'pawn' && /[18]$/.test(to)) {
     const d = $('#promote');
     d.returnValue = ''; d.showModal();
     await new Promise(r => d.addEventListener('close', r, {once: true}));
     promo = d.returnValue || 'q';
+    if (pending) ground.setPieces(new Map([[to, {...piece, role: {q: 'queen', r: 'rook', b: 'bishop', n: 'knight'}[promo], promoted: true}]]));
   }
-  onMove(from + to + promo);
+  onMove(from + to + promo, rev);
 }
 
 // Play ---------------------------------------------------------------------
-const playMove = uci => act('move', {uci, rev: state.rev});
+const playMove = (uci, rev) => act('move', {uci, rev});
 const takeBack = () => act('takeback');
 const newGame = opts => { setup = false; review = picked = null; return act('new', opts); };
 const hint = () => run(async () => {
@@ -138,31 +161,32 @@ function coachCard() {
       el('div', {cls: 'row'}, button('Take it back', takeBack, 'primary', busy), button('Play on', () => act('playon'), '', busy)));
     return c;
   }
-  if (state.phase === 'opponent') { c.append(el('h2', {textContent: 'Thinking'}), el('p', {cls: 'quiet', textContent: 'Choosing a reply.'})); return c; }
-  c.append(el('h2', {textContent: s ? `Opponent played ${s.san}` : 'Your move'}));
+  const waiting = state.phase === 'opponent';   // same layout as your turn, so the page stays still
+  c.append(el('h2', {textContent: waiting ? 'Opponent is thinking' : s ? `Opponent played ${s.san}` : 'Your move'}));
   if (f) c.append(el('p', {cls: f.severity, textContent: f.fact ? `${f.san}: ${f.fact}` : f.best_was ? `${f.san} was the best move.` : `${f.san} was fine.`}));
   if (wood && state.phase === 'your_move') c.append(el('p', {cls: 'quiet', textContent: 'Move on the physical board, then press its button.'}));
   if (hintText) c.append(el('p', {}, el('b', {textContent: 'Hint: '}), hintText));
   const labels = ['Give me a hint', 'Which piece?', 'Show the move'];
   if (s?.error) c.append(el('p', {cls: 'quiet', textContent: `Stockfish played this move instead. ${s.error}`}));
   if (!coach.on) c.append(el('p', {cls: 'quiet', textContent: 'Add an API key to .env and restart to talk to a coach.'}));
-  if (hintLevel < 3 && state.phase === 'your_move') c.append(el('div', {cls: 'row'}, button(labels[hintLevel], hint, '', busy)));
+  if (hintLevel < 3 && (waiting || state.phase === 'your_move') && !(waiting && wood)) c.append(el('div', {cls: 'row'}, button(labels[hintLevel], hint, '', busy || waiting)));
   return c;
 }
 function under() {
   const box = $('#under');
-  if (view !== 'play' || review || !state.game || setup) { box.replaceChildren(); return; }
+  if (view !== 'play' || review || !state.game || setup) { fill(box); return; }
   const list = el('p', {cls: 'moves'}), first = state.game.start_fen.split(' ')[1] === 'b' ? 1 : 0;
   state.moves.forEach((m, i) => {
     const n = i + first;
     if (n % 2 === 0 || i === 0) list.append(el('span', {}, el('i', {textContent: `${(n >> 1) + 1}.`}), m));
     else list.lastChild.append(` ${m}`);
   });
-  box.replaceChildren(...[state.moves.length && list, state.active && el('div', {cls: 'row'},
+  fill(box, ...[state.moves.length > 0 && list, state.active && el('div', {cls: 'row'},
     button('Take back', takeBack, '', busy || state.phase === 'decide' || !state.can_take_back),
     button('Resign', () => confirm('Resign this game?') && act('resign'), '', busy),
-    button('New game', () => { setup = true; draw(); }, '', busy))].filter(Boolean));
-  list.scrollTop = list.scrollHeight;
+    button('New game', () => { setup = true; draw(); }, '', busy))]);
+  const shownList = box.querySelector('.moves');
+  if (shownList) shownList.scrollTop = shownList.scrollHeight;
 }
 function overCard() {
   const g = state.game, won = g.result === (g.color === 'white' ? '1-0' : '0-1');
@@ -188,11 +212,11 @@ function drawPlay() {
   const g = state.game, panel = $('#panel');
   const orientation = (review ? review.game.color : g?.color) || 'white';
   const names = {[orientation]: 'You', [orientation === 'white' ? 'black' : 'white']: (review ? review.name : state.opponent) || 'Opponent'};
-  $('#top-name').replaceChildren(state.game || review ? el('b', {textContent: names[orientation === 'white' ? 'black' : 'white']}) : '');
-  $('#bottom-name').replaceChildren(el('b', {textContent: 'You'}));
+  fill($('#top-name'), state.game || review ? el('b', {textContent: names[orientation === 'white' ? 'black' : 'white']}) : '');
+  fill($('#bottom-name'), el('b', {textContent: 'You'}));
   if (review) {
     show(picked?.fen || state.fen, {turn: orientation, orientation, arrows: picked ? [arrow(picked.played, 'red'), arrow(picked.best, 'green')] : []});
-    panel.replaceChildren(reviewCard()); return;
+    fill(panel, reviewCard()); return;
   }
   const sq = hintText ? state.hintSquares || [] : [], marks = hintLevel >= 2 ? [] : state.marks;
   show(state.fen, {turn: state.turn, dests: state.dests, orientation, last: state.last, check: state.check,
@@ -200,9 +224,9 @@ function drawPlay() {
     shades: [...marks.filter(m => m.shape === 'shade').map(m => [m.square, 'shade-' + m.colour]), ...(state.board.problem?.squares || []).map(q => [q, 'shade-red'])],
     arrows: sq.length === 2 ? [{orig: sq[0], dest: sq[1], brush: 'green'}] : sq.length ? [{orig: sq[0], brush: 'green'}] :
       marks.filter(m => m.shape !== 'shade').map(m => ({orig: m.square, ...(m.to ? {dest: m.to} : {}), brush: m.colour}))});
-  if (!g || setup) { panel.replaceChildren(setupCard()); return; }
+  if (!g || setup) { fill(panel, setupCard()); return; }
   const wood = boardCard();
-  panel.replaceChildren(...[wood, (!wood || state.phase === 'your_move') && (state.active ? coachCard() : overCard())].filter(Boolean));
+  fill(panel, ...[wood, (!wood || state.phase === 'your_move') && (state.active ? coachCard() : overCard())].filter(Boolean));
 }
 
 // Coach --------------------------------------------------------------------
@@ -245,18 +269,19 @@ $('#say').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isCompos
 $('#ask').onsubmit = e => { e.preventDefault(); send(); };
 
 // Practice -----------------------------------------------------------------
-const loadExercise = (early = false, skip = 0) => run(async () => { result = null; exercise = {...await api(`exercise?early=${early}&skip=${skip}`), early}; await refreshDue(); });
+const loadExercise = (early = false, skip = 0) => run(async () => { result = shown = null; exercise = {...await api(`exercise?early=${early}&skip=${skip}`), early}; await refreshDue(); });
 const tryMove = uci => run(async () => { result = {...await api('exercise/' + exercise.exercise.id, {uci}), uci}; await refreshDue(); });
 function drawPractice() {
   const panel = $('#panel'), ex = exercise?.exercise;
-  $('#top-name').replaceChildren(); $('#bottom-name').replaceChildren();
+  fill($('#top-name')); fill($('#bottom-name'));
   if (!ex) {
     show('8/8/8/8/8/8/8/8 w - - 0 1', {turn: 'white', orientation: 'white'});
-    panel.replaceChildren(el('div', {cls: 'card'}, el('h2', {textContent: exercise?.early ? 'Nothing to practise yet' : 'Nothing due today'}),
+    fill(panel, el('div', {cls: 'card'}, el('h2', {textContent: exercise?.early ? 'Nothing to practise yet' : 'Nothing due today'}),
       el('p', {textContent: 'Positions you got wrong in your games come back here after 1, 3, 7 and 21 days.'}),
       !exercise?.early && button('Practise ahead', () => loadExercise(true), '', busy)));
     return;
   }
+  if (result?.ok && shown === null) shown = ex.fen;   // a right answer stays on the board
   const arrows = result && !result.ok ? [arrow(result.uci, 'red'), {orig: result.best_squares[0], dest: result.best_squares[1], brush: 'green'}] : result ? [arrow(result.uci, 'green')] : [];
   show(ex.fen, {turn: ex.turn, dests: ex.dests, orientation: ex.turn, check: ex.check, onMove: !busy && !result ? tryMove : null, arrows});
   const c = el('div', {cls: 'card'});
@@ -267,7 +292,7 @@ function drawPractice() {
     el('p', {textContent: `In your game: ${ex.label.toLowerCase()}.`}),
     ex.early ? '' : el('p', {cls: 'quiet', textContent: result.next ? `Back on ${new Date(result.next + 'T12:00').toLocaleDateString()}.` : 'Four in a row. This one is retired.'}),
     button('Next position', () => loadExercise(ex.early, ex.id), 'primary', busy));
-  panel.replaceChildren(c);
+  fill(panel, c);
 }
 
 // Progress -----------------------------------------------------------------
@@ -295,7 +320,7 @@ async function drawProgress() {
 }
 
 function setView(v, keep) {
-  view = v;
+  view = v; shown = null;
   if (!keep) review = picked = null;
   document.querySelectorAll('nav button').forEach(b => b.dataset.view === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $('main').hidden = v === 'progress'; $('#progress').hidden = v !== 'progress';
