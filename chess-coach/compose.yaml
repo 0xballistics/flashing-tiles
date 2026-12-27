@@ -1,0 +1,36 @@
+services:
+  coach:
+    build: .
+    image: chess-coach
+    ports:
+      - "127.0.0.1:8000:8000"   # the chess coach, reachable from this computer only
+      - "127.0.0.1:8001:8001"   # the simulated board, when it is running
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - history:/data            # your games and progress survive rebuilds
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Stands in for the real board, arm and camera. Starts only with: docker compose --profile sim up -d
+  sim:
+    image: chess-coach
+    profiles: [sim]
+    command: ["python", "-m", "robot.sim"]
+    network_mode: "service:coach"
+    depends_on: [coach]
+    volumes:
+      - history:/data:ro         # to read the board token
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  history:

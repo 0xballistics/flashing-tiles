@@ -1,0 +1,183 @@
+"""What the coach can do. Each tool returns text; ToolError text goes back to the model so it can correct itself."""
+import hashlib
+
+import chess
+
+from . import chesslogic as cl
+from . import opponents as opp
+from .llm import describe
+
+NOTES_MAX = 8000
+FIRST_NOTES = """# Notes on this player
+
+- Beginner, about 600 Elo by his own estimate. Learning from scratch.
+- Wants long-term, personal coaching. Types to you in a chat panel.
+"""
+
+
+class ToolError(Exception):
+    pass
+
+
+def pov(cp, board, me):
+    """Evaluation in words, from the player's side."""
+    v = cp if board.turn == me else -cp
+    if abs(v) > 9000:
+        return "forced checkmate for " + ("the player" if v > 0 else "the opponent")
+    return f"{v / 100:+.1f} pawns for the player"
+
+
+class Toolbox:
+    def __init__(self, ctrl, home):
+        self.ctrl, self.notes_path = ctrl, home / "CLAUDE.md"
+        if not self.notes_path.exists():
+            self.notes_path.write_text(FIRST_NOTES)
+        self.seen_notes = self.digest()
+        self.sans, self.boards = [], []  # moves and positions the coach has been shown
+
+    def remember(self, board, moves=()):
+        self.boards = (self.boards + [board.copy(stack=False)])[-12:]
+        t = board.copy(stack=False)
+        for m in moves:
+            self.sans.append(t.san(m))
+            t.push(m)
+        self.sans = self.sans[-400:]
+
+    def me(self):
+        return self.ctrl.me if self.ctrl.game else chess.WHITE
+
+    # Tools ----------------------------------------------------------------
+    def see_board(self):
+        c = self.ctrl
+        with c.lock:
+            if not c.game:
+                return "No game has been started yet."
+            b, me, st = c.board.copy(stack=False), c.me, c.state()
+            f, held, over = c.feedback, c.held(), not c.active()
+            for x in c.last_boards:
+                self.remember(x)
+            self.remember(b)
+            self.sans += c.known + st["moves"]
+        out = [f"The player is {'White' if me else 'Black'}, against {c.opponent_name()}. " + ("The game is over: " + f"{c.game['result']}, {c.game['reason']}." if over else ""),
+               describe(b), "Moves so far: " + (" ".join(st["moves"][-16:]) or "none")]
+        if f:
+            out.append(f"Player's last move: {f['san']}. " + (f"Mistake: {f['fact']} Better was {c.known[0]}." if f["fact"]
+                       else "It was the engine's first choice." if f["best_was"] else "It was fine."))
+        if c.link.wanted:
+            out.append("They are playing on a physical board. Your marks appear on the web page beside it.")
+        if held:
+            out.append("PAUSED: the player is choosing between taking the move back and playing on.")
+        if not over:
+            for side in (b.turn, not b.turn):
+                t = b.copy(stack=False)
+                if side != t.turn:
+                    if b.is_check():
+                        continue
+                    t.push(chess.Move.null())
+                who = "The player" if side == me else "The opponent"
+                mates = cl.mates_in_one(t)
+                wins = sorted(((cl.capture_gain(t, m), m) for m in t.generate_legal_captures()), key=lambda x: -x[0])
+                wins = [f"{t.san(m)} (wins about {g})" for g, m in wins if g > 0][:4]
+                self.sans += [t.san(m) for m in mates] + [w.split()[0] for w in wins]
+                soon = "now" if side == b.turn else "if given a free move"
+                if mates:
+                    out.append(f"{who} can checkmate {soon}: {', '.join(t.san(m) for m in mates)}.")
+                out.append(f"{who} can win material {soon}: {', '.join(wins) or 'nothing'}.")
+        return "\n".join(x for x in out if x)
+
+    def analyse(self, moves="", fen=""):
+        try:
+            with self.ctrl.lock:
+                b = chess.Board(fen) if fen else self.ctrl.board.copy(stack=False)
+        except ValueError:
+            raise ToolError("That FEN is not valid.")
+        if not b.is_valid():
+            raise ToolError("That position is not legal.")
+        for s in moves.replace(",", " ").split():
+            try:
+                m = b.parse_san(s)
+            except ValueError:
+                raise ToolError(f"{s} is not legal here. {describe(b)}")
+            self.remember(b, [m])
+            b.push(m)
+        if b.is_game_over():
+            return f"The game is over in this position: {b.outcome().termination.name.lower()}."
+        out = [describe(b)]
+        for l in self.ctrl.engine.lines(b, 3):
+            self.remember(b, l["pv"])
+            out.append(f"{b.san(l['move'])}: {pov(l['cp'], b, self.me())}. Line: {b.variation_san(l['pv'])}")
+        return "\n".join(out)
+
+    def player_stats(self):
+        p = self.ctrl.store.progress()
+        done = [g for g in p["games"] if g["result"] in ("1-0", "0-1", "1/2-1/2")]
+        won = sum(g["result"] == ("1-0" if g["color"] == "white" else "0-1") for g in done)
+        rows = [f"- {t['label']}: {t['recent']} per game in the last 5, {t['before'] if t['before'] is not None else 'no data'} in the 5 before"
+                for t in p["themes"] if t["recent"] is not None]
+        return (f"Last {len(done)} finished games: {won} won, {sum(g['result'] == '1/2-1/2' for g in done)} drawn.\n"
+                + "".join(f"- Against {opp.name(r['opponent'], r['level'], self.ctrl.llm.model)}: {r['won']} won, {r['drawn']} drawn, {r['lost']} lost.\n" for r in p["rivals"])
+                + ("\n".join(rows) or "No game of five or more moves is finished, so there are no rates yet.")
+                + f"\nSuggested focus: {p['focus_label']}.\nPractice: {p['due']} due today, {p['waiting']} scheduled, {p['fixed']} retired.")
+
+    def find_mistakes(self, theme="", limit=5):
+        if theme and theme not in cl.THEMES:
+            raise ToolError("theme must be one of: " + ", ".join(cl.THEMES))
+        q = "SELECT m.*, g.started FROM mistakes m JOIN games g ON g.id=m.game_id {} ORDER BY m.id DESC LIMIT ?"
+        n = max(1, min(int(limit), 10))
+        rows = self.ctrl.store.rows(q.format("WHERE theme=?"), theme, n) if theme else self.ctrl.store.rows(q.format(""), n)
+        out = []
+        for r in rows:
+            b, played, best = chess.Board(r["fen"]), chess.Move.from_uci(r["played"]), chess.Move.from_uci(r["best"])
+            self.remember(b, [played])
+            self.remember(b, [best])
+            out.append(f"- {r['started'][:10]}, game {r['game_id']}, move {b.fullmove_number}: played {b.san(played)}, better {b.san(best)}. "
+                       f"{cl.THEMES[r['theme']]}. {r['fact']} FEN: {r['fen']}")
+        return "\n".join(out) or "None recorded."
+
+    def mark_board(self, marks):
+        c, clean = self.ctrl, []
+        with c.lock:
+            for m in marks[:12]:
+                shape, colour = m.get("shape"), m.get("colour", "blue")
+                if shape not in ("circle", "shade", "arrow") or colour not in ("red", "green", "blue"):
+                    raise ToolError("shape is circle, shade or arrow. colour is red, green or blue.")
+                try:
+                    sq = chess.parse_square(m.get("square", ""))
+                    to = chess.parse_square(m["to"]) if shape == "arrow" else None
+                except (ValueError, KeyError):
+                    raise ToolError("Squares look like e4. An arrow needs both square and to.")
+                p, name = c.board.piece_at(sq), m["square"]
+                real = f"{'white' if p.color else 'black'} {chess.piece_name(p.piece_type)}" if p else "empty"
+                if shape == "circle" and p and not m.get("piece"):
+                    raise ToolError(f"Say which piece you mean when you circle one. {name} holds a {real}.")
+                if m.get("piece") and m["piece"].strip().lower() != real:
+                    raise ToolError(f"{name} is not a {m['piece']}. It is {real}. Nothing was drawn.")
+                clean.append({"shape": shape, "square": name, "colour": colour, **({"to": m["to"]} if to is not None else {})})
+            c.set_marks(clean)
+        return f"{len(clean)} marks are on the board. They clear at the next move." if clean else "Marks cleared."
+
+    # Notes ----------------------------------------------------------------
+    def digest(self):
+        return hashlib.sha256(self.notes_path.read_bytes()).hexdigest()
+
+    def notes_edited(self):
+        """The player's own edits to the notes file, once."""
+        if self.digest() == self.seen_notes:
+            return None
+        self.seen_notes = self.digest()
+        return self.notes_path.read_text()[:NOTES_MAX]
+
+    def update_notes(self, notes):
+        if len(notes) > NOTES_MAX:
+            raise ToolError(f"Too long: {len(notes)} characters, the limit is {NOTES_MAX}. Merge or drop older points.")
+        if not notes.strip():
+            raise ToolError("The notes cannot be empty.")
+        edited = self.notes_edited()
+        if edited is not None:
+            raise ToolError("The player edited the notes since you last saw them. Merge with this version and save again:\n" + edited)
+        self.notes_path.with_suffix(".bak").write_text(self.notes_path.read_text())
+        new = self.notes_path.with_suffix(".new")  # swap files, so this works even if the old one has another owner
+        new.write_text(notes.strip() + "\n")
+        new.replace(self.notes_path)
+        self.seen_notes = self.digest()
+        return "Saved."

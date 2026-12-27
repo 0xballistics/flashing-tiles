@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulated board</title>
+<link rel="stylesheet" href="vendor/chessground.base.css">
+<link rel="stylesheet" href="vendor/chessground.cburnett.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f0ece6,#1d1916);--card:light-dark(#fff,#28221e);--ink:light-dark(#241c15,#efe7df);--quiet:light-dark(#6b5d50,#b3a598);--line:light-dark(#ddd3c7,#443a33);--accent:light-dark(#8a4b12,#e3a566)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:16px 20px}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:0 0 6px}p{margin:0 0 10px}
+header{max-width:1040px;margin:0 auto 14px}
+main{display:grid;grid-template-columns:minmax(0,min(580px,calc(100vh - 190px))) minmax(280px,1fr);gap:24px;max-width:1040px;margin:auto;align-items:start}
+#board{width:100%;aspect-ratio:1}
+cg-board{background:repeating-conic-gradient(#a9764a 0 90deg,#ecd9bd 0 180deg) 0 0/25% 25%;border-radius:4px}
+cg-board square.selected{background:rgba(40,90,60,.5)}
+.cg-wrap coords{pointer-events:none;font-size:11px;font-weight:600;color:#4a2f18}
+.cg-wrap coords.files{bottom:2px;height:14px;left:0;padding-left:4px;text-align:left}.cg-wrap coords.ranks{left:3px}
+.quiet{color:var(--quiet);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px 14px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--accent);color:light-dark(#fff,#1d1916);border-color:var(--accent);font-weight:600;width:100%;font-size:18px;min-height:56px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#tray{display:flex;flex-wrap:wrap;gap:4px;min-height:44px}
+#tray button{padding:0;width:44px;font-size:28px;line-height:1}
+#tray button[aria-pressed=true]{outline:3px solid var(--accent)}
+label{display:grid;grid-template-columns:1fr 120px 44px;gap:10px;align-items:center;font-size:15px;min-height:36px}
+#log{font-size:14px;margin:0;padding-left:18px}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+@media(max-width:780px){main{grid-template-columns:minmax(0,1fr)}body{padding:12px}}
+</style>
+</head>
+<body>
+<header><h1>Simulated wooden board</h1><p class="quiet">This stands in for the real board, arm and camera. Nothing here checks the rules: move any piece anywhere.</p></header>
+<main>
+  <section><div id="board" class="cg-wrap"></div>
+    <div class="row"><button id="off">Take selected piece off</button><button id="arrange">Set up to match the game</button></div></section>
+  <section>
+    <div class="card" aria-live="polite"><h2 id="phase"></h2><p id="message"></p><button id="press" class="primary">I've moved</button></div>
+    <div class="card"><h2>Off the board</h2><div id="tray"></div><p class="quiet" id="tray-help">Click a piece, then a square, to put it back.</p></div>
+    <div class="card"><h2>Make things go wrong</h2><div id="faults"></div></div>
+    <div class="card"><h2>What the arm and camera did</h2><ul id="log"></ul></div>
+  </section>
+</main>
+<script type="module" src="sim.js"></script>
+</body>
+</html>

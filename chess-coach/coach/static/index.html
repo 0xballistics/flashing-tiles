@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess coach</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'%3E%3Cpath fill='%23dfe6e4' d='M0 0h2v2H0z'/%3E%3Cpath fill='%233f7a72' d='M1 0h1v1H1zM0 1h1v1H0z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/chessground.base.css">
+<link rel="stylesheet" href="vendor/chessground.cburnett.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Chess coach</h1>
+  <nav aria-label="Sections">
+    <button data-view="play" aria-current="page">Play</button>
+    <button data-view="practice">Practice <span id="due" class="count" hidden></span></button>
+    <button data-view="progress">Progress</button>
+  </nav>
+  <span id="opponent" class="quiet"></span>
+</header>
+<main>
+  <section id="board-side">
+    <div class="player" id="top-name"></div>
+    <div id="board" class="cg-wrap"></div>
+    <div class="player" id="bottom-name"></div>
+    <div id="under"></div>
+  </section>
+  <section id="side">
+    <div id="panel" aria-live="polite"></div>
+    <section id="chat" aria-label="Coach" hidden>
+      <div id="log" role="log" tabindex="0"></div>
+      <p id="coach-status" class="quiet"></p>
+      <form id="ask">
+        <textarea id="say" rows="1" maxlength="2000" placeholder="Talk to your coach" aria-label="Talk to your coach"></textarea>
+        <button class="primary">Send</button>
+      </form>
+    </section>
+  </section>
+</main>
+<section id="progress" hidden></section>
+<dialog id="promote" aria-label="Choose a piece"><form method="dialog">
+  <button value="q">Queen</button><button value="r">Rook</button><button value="b">Bishop</button><button value="n">Knight</button>
+</form></dialog>
+<div id="toast" role="alert" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
