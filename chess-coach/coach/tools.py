@@ -13,7 +13,7 @@ from .llm import SAN, describe
 from .physical import Refused
 from .store import READ_SECONDS
 
-NOTES_MAX = int(os.environ.get("NOTES_MAX") or 8000)   # characters; the whole file is read at the start of every conversation
+NOTES_MAX = int(os.environ.get("NOTES_MAX") or 20000)   # characters; the whole file is read at the start of every conversation
 ANSWER_MAX = 24000
 FEN = re.compile(r"[1-8pnbrqkPNBRQK]+(?:/[1-8pnbrqkPNBRQK]+){7} [wb] \S+ \S+ \d+ \d+")
 FIRST_NOTES = "# Notes on this player\n"

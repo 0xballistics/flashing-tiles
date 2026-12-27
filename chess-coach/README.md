@@ -71,9 +71,9 @@ Anything sent about an older revision is refused.
 - After each game, Opus studies every move beside Stockfish's best lines. It picks the moments for the review: mistakes, better moves you missed, and what your opponent was up to. Stockfish and the record check each one before it is saved. This runs beside the chat. Older games have a button for it.
 - "Play it", or asking the coach to show you, opens a practice board where you play the position against Stockfish. The coach sees your moves and can step back or play a line for you to watch. These moves are kept apart from your games.
 - The conversation runs on the Claude Agent SDK, which saves it, resumes it after a restart, and shortens it when it gets long.
-- It keeps notes about you in `data/coach/CLAUDE.md`, up to 8,000 characters. When they are full, it has to merge or drop something. You can edit that file, and the coach will notice.
+- It keeps notes about you in `data/coach/CLAUDE.md`, up to 20,000 characters. When they are full, it has to merge or drop something. You can edit that file, and the coach will notice.
 - What it is told to do is in `coach/rules.md`, in plain words. `watch.md` and `study.md` do the same for the other two jobs. Edit them, then run `docker compose restart coach`.
-- A small model (Haiku) reads every quiet move, with the coach's notes, and wakes the coach when something may be worth a word. Mistakes and your messages go straight to the coach. The coach learns every move, also the quiet ones, the next time it looks.
+- The coach reads every move. To save money, set `WATCH=on` in `.env`: a small model (Haiku) then reads the quiet moves and wakes the coach when something may be worth a word. Mistakes and your messages still go straight to the coach, and it learns the quiet moves the next time it looks.
 - Each game is a new conversation. It starts with the coach's notes and your last messages, which keeps the cost of a move from growing with every game.
 - It can read the record of every game you have played, so it can find patterns over any span. It has read access only.
 - Unasked messages that name a move or piece position the app cannot confirm are not shown.

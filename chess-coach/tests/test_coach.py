@@ -318,7 +318,7 @@ def test_notes_respect_player_edits(make, tmp_path):
     assert box.notes_path.read_text() == "- my own words"
     box.update_notes("- merged")
     with pytest.raises(ToolError):
-        box.update_notes("x" * 9000)
+        box.update_notes("x" * 20001)
 
 
 @pytest.fixture
@@ -399,7 +399,7 @@ def test_message_about_a_position_that_is_gone_is_offered_again(talk):
             return [say("(silent)")]
         time.sleep(1)
         return [say("Look at your knight.")]
-    api, ctrl, co = talk(slow, WATCH_MODEL="off")
+    api, ctrl, co = talk(slow)
     settle(co)
     ctrl.play("e2e4"); ctrl.reply()
     time.sleep(.5)
@@ -412,7 +412,7 @@ def models(api):
 
 
 def test_light_model_in_play_strong_one_for_study(talk):
-    api, ctrl, co = talk(lambda b, last: [say("(silent)")], WATCH_MODEL="off")
+    api, ctrl, co = talk(lambda b, last: [say("(silent)")])
     ctrl.play("e2e4"); ctrl.reply()
     settle(co)
     assert set(models(api)) == {"anthropic/claude-sonnet-5.6"}
@@ -440,7 +440,7 @@ def quiet(co):
 
 
 def test_small_model_reads_quiet_moves_and_wakes_the_coach(talk):
-    api, ctrl, co = talk(watching("played d4"))
+    api, ctrl, co = talk(watching("played d4"), WATCH="on")
     ctrl.play("e2e4"); ctrl.reply()
     quiet(co)
     assert set(models(api)) == {"anthropic/claude-haiku-5.5"} and settle(co) == [] and co.seen
@@ -452,7 +452,7 @@ def test_small_model_reads_quiet_moves_and_wakes_the_coach(talk):
 
 
 def test_mistakes_and_messages_skip_the_small_model(talk):
-    api, ctrl, co = talk(watching("nothing"))
+    api, ctrl, co = talk(watching("nothing"), WATCH="on")
     put(ctrl, HANGS_QUEEN)
     ctrl.play("d1g4")
     assert len(settle(co)) == 1
@@ -461,14 +461,14 @@ def test_mistakes_and_messages_skip_the_small_model(talk):
 
 
 def test_when_the_small_model_fails_the_coach_looks_himself(talk):
-    api, ctrl, co = talk(lambda b, last: 400 if "haiku" in b["model"] else [say("(silent)")])
+    api, ctrl, co = talk(lambda b, last: 400 if "haiku" in b["model"] else [say("(silent)")], WATCH="on")
     ctrl.play("e2e4"); ctrl.reply()
     wait_for(lambda: "anthropic/claude-sonnet-5.6" in models(api))
     assert "judge for yourself" in str(api.bodies[-1]["messages"])
 
 
 def test_each_game_is_a_conversation_of_its_own(talk):
-    api, ctrl, co = talk(lambda b, last: [say("Noted: knights.")], WATCH_MODEL="off")
+    api, ctrl, co = talk(lambda b, last: [say("Noted: knights.")])
     co.ask("I want to get better with knights")
     settle(co)
     first = ctrl.store.get("session")

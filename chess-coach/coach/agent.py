@@ -84,8 +84,8 @@ class Coach:
         self.router, self.direct = os.environ.get("OPENROUTER_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
         if self.router:
             self.strong, self.light = openrouter_name(self.strong), openrouter_name(self.light)
-        # A small model reads the quiet moves and wakes the coach when something may be worth a word.
-        self.watcher = None if (os.environ.get("WATCH_MODEL") or "").lower() == "off" else LLM(budget, "WATCH", "claude-haiku-5-5", "watch")
+        # With WATCH=on, a small model reads the quiet moves and wakes the coach when something may be worth a word.
+        self.watcher = LLM(budget, "WATCH", "claude-haiku-5-5", "watch") if (os.environ.get("WATCH") or "").lower() == "on" else None
         self.model = self.light
         self.on = bool(self.router or self.direct)
         self.status, self.error, self.seen = "idle" if self.on else "off", None, ""
@@ -95,7 +95,7 @@ class Coach:
         self.quiet, self.to_watch, self.renew, self.fresh = [], [], False, False
         if self.on:
             ctrl.notify = self.event
-            ctrl.notes = lambda: self.box.notes_path.read_text()[:4000]
+            ctrl.notes = lambda: self.box.notes_path.read_text()
             threading.Thread(target=lambda: asyncio.run(self.main()), daemon=True).start()
 
     # Called from the web server ---------------------------------------------
