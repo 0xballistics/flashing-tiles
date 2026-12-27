@@ -107,3 +107,4 @@ html{overflow-x:clip}
 .head{display:flex;align-items:center;gap:8px}
 .head h2{flex:1}
 .head button{min-height:36px;padding:4px 12px;font-size:14px}
+.more{min-height:0;padding:0;border:0;background:none;color:var(--accent);font-size:14px;text-decoration:underline}

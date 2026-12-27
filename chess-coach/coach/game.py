@@ -348,8 +348,9 @@ class Controller:
         if not g:
             raise Rejected("No such game.")
         n = self.store.one("SELECT count(*) n FROM moves WHERE game_id=? AND by_player=1 AND undone=0", gid)["n"]
-        ms = self.store.rows("SELECT * FROM mistakes WHERE game_id=? ORDER BY win_drop DESC" + ("" if g["studied"] else " LIMIT 5"), gid)
-        ms = [self.shown(m) for m in ms]
+        ms = self.store.rows("SELECT * FROM mistakes WHERE game_id=? ORDER BY win_drop DESC", gid)
+        # Once a game has been studied, the study decides what is worth showing. Until then it is the five costliest mistakes.
+        ms = [{**self.shown(m), "chosen": bool(m["title"]) or not g["studied"] and i < 5} for i, m in enumerate(ms)]
         total = self.store.one("SELECT count(*) n FROM mistakes WHERE game_id=?", gid)["n"]
         return {"game": g, "name": opp.name(g["opponent"], g["level"], self.llm.model), "moves": n, "mistakes": sorted(ms, key=lambda m: m["ply"]), "total": total}
 

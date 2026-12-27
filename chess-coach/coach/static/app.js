@@ -24,6 +24,7 @@ function fill(box, ...kids) {
 const button = (text, onclick, cls = '', disabled = false) => el('button', {type: 'button', textContent: text, onclick, cls, disabled});
 
 let view = 'play', state = null, busy = false, setup = false;
+let showAll = false;   // in a review: also the mistakes that were not chosen for it
 let hintLevel = 0, hintText = '', exercise = null, result = null, review = null, picked = null;
 let pending = false;   // you have moved and the server has not answered yet: the board keeps your move
 let shown = null;      // the position last put on the board, or null once you have moved a piece
@@ -194,13 +195,14 @@ function overCard() {
   return el('div', {cls: 'card'}, el('h2', {textContent: title}), g.reason !== 'resigned' && el('p', {cls: 'quiet', textContent: `By ${g.reason}.`}),
     el('div', {cls: 'row'}, button('Review mistakes', () => openReview(g.id), 'primary', busy), button('New game', () => { setup = true; draw(); }, '', busy)));
 }
-const openReview = id => run(async () => { review = await api('review/' + id); picked = review.mistakes[0] || null; setView('play', true); });
+const listed = () => review.mistakes.filter(m => showAll || m.chosen);
+const openReview = id => run(async () => { review = await api('review/' + id); showAll = false; picked = listed()[0] || null; setView('play', true); });
 async function refreshReview() {   // moments arrive while the game is being studied
   const id = review.game.id, next = await api('review/' + id).catch(() => null);
   if (!next || review?.game.id !== id || JSON.stringify(next) === JSON.stringify(review.raw)) return;
   const at = picked?.id;
   review = {...next, raw: next};
-  picked = review.mistakes.find(m => m.id === at) || review.mistakes[0] || null;
+  picked = listed().find(m => m.id === at) || listed()[0] || null;
   if (!busy) draw();
 }
 function reviewCard() {
@@ -208,9 +210,11 @@ function reviewCard() {
     picked && button(picked.kind === 'opponent' ? 'Show me' : 'Play it', () => openMoment(picked), 'primary', busy), button('Close', () => { review = picked = null; draw(); }))), id = review.game.id, now = coach.state?.studying || [];
   if (now.includes(id)) c.append(el('p', {cls: 'quiet', textContent: `${coach.state.strong} is studying this game. Moments appear here as it finds them.`}));
   else if (!review.game.studied && coach.on && review.game.ended) c.append(el('div', {cls: 'row'}, button(`Study with ${coach.state.strong}`, () => run(() => api('study/' + id, {})), '', busy)));
-  if (!review.mistakes.length) c.append(el('p', {textContent: 'No clear mistakes in this game.'}));
-  else c.append(el('p', {cls: 'quiet', textContent: `${review.mistakes.length} ${review.mistakes.length === 1 ? 'moment' : 'moments'} in ${review.moves} moves.`}),
-    el('ul', {cls: 'review'}, ...review.mistakes.map(m => el('li', {}, el('button', {type: 'button', ariaPressed: String(picked === m), onclick: () => { picked = m; draw(); }},
+  const list = listed(), rest = review.mistakes.filter(m => !m.chosen).length;
+  const more = rest > 0 && button(showAll ? 'Show fewer' : `Show all mistakes (${rest} more)`, () => { showAll = !showAll; if (!listed().includes(picked)) picked = listed()[0] || null; draw(); }, 'more');
+  if (!list.length) c.append(el('p', {textContent: rest ? `${coach.state?.strong || 'The study'} found nothing in this game to work on.` : 'No clear mistakes in this game.'}), more || '');
+  else c.append(el('p', {cls: 'quiet'}, `${list.length} ${list.length === 1 ? 'moment' : 'moments'} in ${review.moves} moves. `, more),
+    el('ul', {cls: 'review'}, ...list.map(m => el('li', {}, el('button', {type: 'button', ariaPressed: String(picked === m), onclick: () => { picked = m; draw(); }},
       el('b', {textContent: m.kind === 'opponent' ? `Move ${m.move_no}, opponent: ${m.played_san}` : `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: `${m.kind === 'missed' ? 'Missed: ' : ''}${m.label}`}))))));
   if (picked) c.append(picked.fact ? el('p', {textContent: picked.fact}) : '', el('p', {}, picked.kind === 'opponent' ? 'Their idea: ' : 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
     el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}));

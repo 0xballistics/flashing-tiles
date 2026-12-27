@@ -136,6 +136,20 @@ def test_saved_moments_are_checked(make, tmp_path):
     assert c.store.progress()["fixed"] == 0
 
 
+def test_study_decides_what_the_review_shows(make, tmp_path):
+    c = make()
+    g, box = finished(c), Toolbox(c, tmp_path)
+    box.studying = g
+    for k in range(7):
+        c.store.add_mistake(game_id=g, ply=20 + k, fen=REVIEWED, played="a3a4", best="f3e5", best_line="", fact="x", win_drop=30 - k, theme="other", severity="mistake", phase="middlegame")
+    box.save_moment(**GOOD)
+    chosen = lambda: [m["ply"] for m in c.review(g)["mistakes"] if m["chosen"]]
+    assert chosen() == [0, 20, 21, 22, 23, 24]                      # not finished yet: what is saved so far, and the five costliest
+    c.store.run("UPDATE games SET studied='now' WHERE id=?", g)
+    assert chosen() == [0] and len(c.review(g)["mistakes"]) == 8     # the others are still there to be shown
+    assert c.exercise(early=True)["id"] != c.review(g)["mistakes"][0]["id"] and c.store.progress()["waiting"] == 8
+
+
 def test_scan_covers_both_sides(make, tmp_path):
     c = make()
     text = study.scan(c, finished(c), Toolbox(c, tmp_path))
