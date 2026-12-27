@@ -65,7 +65,17 @@ class Level(BaseModel):
 
 class Question(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
-    mistake: int | None = None   # the one on screen, in a game review
+    game: int | None = None      # in a review: the game, and the moment on screen
+    mistake: int | None = None
+
+
+class Try(BaseModel):
+    uci: str = Field(max_length=5)
+    id: int
+
+
+class Back(BaseModel):
+    start: bool = False
 
 
 class Choice(BaseModel):
@@ -196,7 +206,7 @@ def create_app(ctrl, coach, token):
             raise Rejected("Add an API key to .env to talk to the coach.")
         if not coach.budget.ok():
             raise Rejected("The monthly spending limit is reached. Raise MONTHLY_LIMIT_USD in .env to go on.")
-        coach.ask(q.text.strip(), q.mistake)
+        coach.ask(q.text.strip(), q.mistake, q.game)
         return {}
 
     @app.post("/api/coach/model")
@@ -214,6 +224,32 @@ def create_app(ctrl, coach, token):
     @app.get("/api/review/{gid}")
     def review(gid: int):
         return ctrl.review(gid)
+
+    @app.post("/api/study/{gid}")
+    def study(gid: int):
+        coach.study(gid)
+        return {}
+
+    # The practice board: a position to play out, apart from the real game.
+    @app.post("/api/practice/open/{mid}")
+    def practice_open(mid: int):
+        ctrl.practice.open_mistake(mid)
+        return ctrl.state()
+
+    @app.post("/api/practice/move")
+    def practice_move(m: Try):
+        ctrl.practice.play(m.uci, m.id)
+        return ctrl.state()
+
+    @app.post("/api/practice/back")
+    def practice_back(b: Back):
+        ctrl.practice.back(b.start)
+        return ctrl.state()
+
+    @app.post("/api/practice/close")
+    def practice_close():
+        ctrl.practice.close()
+        return ctrl.state()
 
     @app.post("/api/explain/{mid}")
     def explain(mid: int):

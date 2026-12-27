@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, game_id INTEGER, ply IN
 CREATE TABLE IF NOT EXISTS mistakes(id INTEGER PRIMARY KEY, game_id INTEGER, ply INTEGER, fen TEXT, played TEXT,
   best TEXT, best_line TEXT, fact TEXT, win_drop REAL, theme TEXT, severity TEXT, phase TEXT, undone INTEGER DEFAULT 0,
   step INTEGER DEFAULT 0, due TEXT, retired INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, passes INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tries(id INTEGER PRIMARY KEY, at TEXT, game_id INTEGER, ply INTEGER, fen TEXT, goal TEXT, moves TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, at TEXT, who TEXT, text TEXT, doubt TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS spend(id INTEGER PRIMARY KEY, at TEXT, who TEXT, usd REAL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -38,6 +39,10 @@ class Store:
         if "why" not in [c["name"] for c in self.rows("PRAGMA table_info(mistakes)")]:
             for name in ("teach", "teach_line", "why"):  # the move to learn from, and the reason, once they have been worked out
                 self.run(f"ALTER TABLE mistakes ADD COLUMN {name} TEXT")
+        if "kind" not in [c["name"] for c in self.rows("PRAGMA table_info(mistakes)")]:
+            for column in ("kind TEXT DEFAULT 'mistake'", "title TEXT", "goal TEXT", "mate_in INTEGER DEFAULT 0"):  # moments from the study of a game
+                self.run(f"ALTER TABLE mistakes ADD COLUMN {column}")
+            self.run("ALTER TABLE games ADD COLUMN studied TEXT")
 
     def rows(self, sql, *a):
         with self.lock:
@@ -48,7 +53,7 @@ class Store:
         allowed = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
         def permit(action, table, *_):
-            ok = action in allowed or action == sqlite3.SQLITE_READ and table in ("games", "moves", "mistakes")
+            ok = action in allowed or action == sqlite3.SQLITE_READ and table in ("games", "moves", "mistakes", "tries")
             return sqlite3.SQLITE_OK if ok else sqlite3.SQLITE_DENY
         db = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True)
         try:
@@ -135,5 +140,5 @@ class Store:
         rivals = [{"opponent": o, "level": lv, **r} for (o, lv), r in rivals.items()]
         return {"games": games[:20], "rivals": rivals, "counted": len(counted), "themes": themes, "focus": focus,
                 "focus_label": THEMES[focus], "due": self.due_count(),
-                "fixed": self.one("SELECT count(*) n FROM mistakes WHERE retired=1")["n"],
+                "fixed": self.one("SELECT count(*) n FROM mistakes WHERE retired=1 AND kind<>'opponent'")["n"],
                 "waiting": self.one("SELECT count(*) n FROM mistakes WHERE retired=0")["n"]}

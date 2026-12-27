@@ -174,7 +174,7 @@ function coachCard() {
 }
 function under() {
   const box = $('#under');
-  if (view !== 'play' || review || !state.game || setup) { fill(box); return; }
+  if (view !== 'play' || review || state.practice || !state.game || setup) { fill(box); return; }
   const list = el('p', {cls: 'moves'}), first = state.game.start_fen.split(' ')[1] === 'b' ? 1 : 0;
   state.moves.forEach((m, i) => {
     const n = i + first;
@@ -195,23 +195,49 @@ function overCard() {
     el('div', {cls: 'row'}, button('Review mistakes', () => openReview(g.id), 'primary', busy), button('New game', () => { setup = true; draw(); }, '', busy)));
 }
 const openReview = id => run(async () => { review = await api('review/' + id); picked = review.mistakes[0] || null; setView('play', true); });
+async function refreshReview() {   // moments arrive while the game is being studied
+  const id = review.game.id, next = await api('review/' + id).catch(() => null);
+  if (!next || review?.game.id !== id || JSON.stringify(next) === JSON.stringify(review.raw)) return;
+  const at = picked?.id;
+  review = {...next, raw: next};
+  picked = review.mistakes.find(m => m.id === at) || review.mistakes[0] || null;
+  if (!busy) draw();
+}
 function reviewCard() {
-  const c = el('div', {cls: 'card'}, el('h2', {textContent: 'Game review'}));
+  const c = el('div', {cls: 'card'}, el('h2', {textContent: 'Game review'})), id = review.game.id, now = coach.state?.studying || [];
+  if (now.includes(id)) c.append(el('p', {cls: 'quiet', textContent: `${coach.state.strong} is studying this game. Moments appear here as it finds them.`}));
+  else if (!review.game.studied && coach.on && review.game.ended) c.append(el('div', {cls: 'row'}, button(`Study with ${coach.state.strong}`, () => run(() => api('study/' + id, {})), '', busy)));
   if (!review.mistakes.length) c.append(el('p', {textContent: 'No clear mistakes in this game.'}));
-  else c.append(el('p', {cls: 'quiet', textContent: `${review.total} ${review.total === 1 ? 'mistake' : 'mistakes'} in ${review.moves} moves.${review.total > 5 ? ' These five cost the most.' : ''} They will come back as practice.`}),
+  else c.append(el('p', {cls: 'quiet', textContent: `${review.mistakes.length} ${review.mistakes.length === 1 ? 'moment' : 'moments'} in ${review.moves} moves.`}),
     el('ul', {cls: 'review'}, ...review.mistakes.map(m => el('li', {}, el('button', {type: 'button', ariaPressed: String(picked === m), onclick: () => { picked = m; draw(); }},
-      el('b', {textContent: `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: m.label}))))));
-  if (picked) c.append(el('p', {textContent: picked.fact}), el('p', {}, 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
+      el('b', {textContent: m.kind === 'opponent' ? `Move ${m.move_no}, opponent: ${m.played_san}` : `Move ${m.move_no}: ${m.played_san}`}), el('div', {cls: 'quiet', textContent: `${m.kind === 'missed' ? 'Missed: ' : ''}${m.label}`}))))));
+  if (picked) c.append(picked.fact ? el('p', {textContent: picked.fact}) : '', el('p', {}, picked.kind === 'opponent' ? 'Their idea: ' : 'Better: ', el('b', {textContent: picked.better_san}), picked.why ? `. ${picked.why}` : ''),
     el('p', {cls: 'quiet', textContent: picked.asking ? 'Working out why.' : `Likely line: ${picked.better_line}`}),
-    el('p', {cls: 'quiet', textContent: 'Red is the move you played. Green is the better one.'}));
+    el('div', {cls: 'row'}, button(picked.kind === 'opponent' ? 'Show me' : 'Play it', () => openMoment(picked), 'primary', busy)));
   c.append(button('Close review', () => { review = picked = null; draw(); }));
   return c;
+}
+const openMoment = m => act('practice/open/' + m.id);
+function practiceCard(p) {
+  const tone = p.done || p.note.startsWith('Still on track') ? 'good' : 'mistake';
+  return el('div', {cls: 'card'}, el('h2', {textContent: p.goal}), el('p', {cls: 'quiet', textContent: `${p.source}. ${p.watching ? 'Watch.' : p.done ? '' : p.turn === p.you ? 'Your move, against Stockfish.' : 'Stockfish is thinking.'}`}),
+    p.note && el('p', {cls: tone, textContent: p.note}),
+    el('div', {cls: 'row'}, button('Try again', () => act('practice/back'), p.note && !p.done && tone === 'mistake' ? 'primary' : '', busy || !p.moves || p.watching),
+      button('Start over', () => act('practice/back', {start: true}), '', busy || !p.moves || p.watching)),
+    button(review ? 'Back to review' : 'Close practice board', () => act('practice/close'), p.done ? 'primary' : '', busy));
+}
+function drawPractising(p) {
+  fill($('#top-name'), el('b', {textContent: 'Stockfish'})); fill($('#bottom-name'), el('b', {textContent: 'You'}));
+  show(p.fen, {turn: p.turn, dests: p.dests, orientation: p.you, last: p.last, check: p.check, onMove: Object.keys(p.dests).length && !busy ? uci => act('practice/move', {uci, id: p.id}) : null,
+    shades: state.marks.filter(m => m.shape === 'shade').map(m => [m.square, 'shade-' + m.colour]),
+    arrows: state.marks.filter(m => m.shape !== 'shade').map(m => ({orig: m.square, ...(m.to ? {dest: m.to} : {}), brush: m.colour}))});
+  fill($('#panel'), practiceCard(p));
 }
 const arrow = (uci, brush) => ({orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush});
 
 // Ask once for the move to learn from and the reason. Until it comes, and if it cannot, Stockfish's first choice stays.
 async function reason(m) {
-  if (!m || m.why || m.asking != null || !coach.on) return;
+  if (!m || m.why || m.asking != null || !coach.on || coach.state.studying.includes(m.game_id)) return;
   m.asking = true;
   try { Object.assign(m, await api('explain/' + m.id, {})); } catch (e) { console.warn(e.message); }
   m.asking = false;
@@ -224,9 +250,10 @@ function drawPlay() {
   const names = {[orientation]: 'You', [orientation === 'white' ? 'black' : 'white']: (review ? review.name : state.opponent) || 'Opponent'};
   fill($('#top-name'), state.game || review ? el('b', {textContent: names[orientation === 'white' ? 'black' : 'white']}) : '');
   fill($('#bottom-name'), el('b', {textContent: 'You'}));
+  if (state.practice) { drawPractising(state.practice); return; }
   if (review) {
     reason(picked);
-    show(picked?.fen || state.fen, {turn: orientation, orientation, arrows: picked ? [arrow(picked.played, 'red'), arrow(picked.better, 'green')] : []});
+    show(picked?.fen || state.fen, {turn: orientation, orientation, arrows: !picked ? [] : picked.kind === 'opponent' ? [arrow(picked.better, 'blue')] : [arrow(picked.played, 'red'), arrow(picked.better, 'green')]});
     fill(panel, reviewCard()); return;
   }
   const sq = hintText ? state.hintSquares || [] : [], marks = hintLevel >= 2 ? [] : state.marks;
@@ -271,6 +298,7 @@ function listen() {
     const {state: next, coach: c} = JSON.parse(e.data), first = !state;
     const before = first ? '' : JSON.stringify([state.seq, state.choices]) , was = coach.on;
     take(next);
+    if (review && !review.game.studied && before !== JSON.stringify([state.seq, state.choices])) refreshReview();
     coach.on = c.status !== 'off';
     for (const m of c.messages) if (m.id > coach.last) { addMessage(m); coach.last = m.id; }
     if (first) $('#log').scrollTop = $('#log').scrollHeight;
@@ -286,7 +314,7 @@ async function send() {
   const box = $('#say'), text = box.value.trim();
   if (!text) return;
   box.value = ''; grow();
-  try { await api('coach', {text, mistake: review && picked ? picked.id : null}); } catch (e) { box.value = text; toast(e.message); }
+  try { await api('coach', {text, game: review ? review.game.id : null, mistake: review && picked ? picked.id : null}); } catch (e) { box.value = text; toast(e.message); }
 }
 const grow = () => { const t = $('#say'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 130) + 'px'; };
 $('#say').oninput = grow;
@@ -354,7 +382,7 @@ function setView(v, keep) {
 function draw() {
   if (!state) return;
   const chat = view === 'play' && coach.on;
-  $('#chat').hidden = !chat; $('#side').className = chat && state.game && !setup && !review ? '' : 'free';
+  $('#chat').hidden = !chat; $('#side').className = !chat || setup || !(state.game || review || state.practice) ? 'free' : review || state.practice ? 'split' : '';
   drawModels();
   under();
   if (view === 'play') drawPlay();

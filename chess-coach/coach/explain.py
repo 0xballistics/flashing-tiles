@@ -18,6 +18,20 @@ def good_moves(engine, board):
             and cl.classify(board, l["move"], top["move"], top["cp"] - l["cp"], 0) is None]
 
 
+def shown_by(board, moves):
+    """Every position along a line, and what each side threatens there if the other does nothing."""
+    out, b = [board.copy(stack=False)], board.copy(stack=False)
+    for m in moves:
+        b.push(m)
+        out.append(b.copy(stack=False))
+    for x in out[:]:
+        if not x.is_check() and not x.is_game_over():
+            x = x.copy(stack=False)
+            x.push(chess.Move.null())
+            out.append(x)
+    return out
+
+
 def facts(board, line):
     """One good move in checked words: its line, the material it wins and what it threatens. Also the positions this shows."""
     b, shown, won, lost = board.copy(stack=False), [board], 0, 0

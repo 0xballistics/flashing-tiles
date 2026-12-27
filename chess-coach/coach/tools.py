@@ -7,7 +7,9 @@ import chess
 
 from . import chesslogic as cl
 from . import opponents as opp
+from . import study
 from .llm import SAN, describe
+from .physical import Refused
 from .store import READ_SECONDS
 
 NOTES_MAX = 8000
@@ -34,6 +36,7 @@ class Toolbox:
         if not self.notes_path.exists():
             self.notes_path.write_text(FIRST_NOTES)
         self.seen_notes = self.digest()
+        self.in_review, self.studying = False, None   # set by the coach: he is in a review, or the game being studied
         self.sans, self.boards = [], []  # moves and positions the coach has been shown
 
     def remember(self, board, moves=()):
@@ -47,10 +50,22 @@ class Toolbox:
     def me(self):
         return self.ctrl.me if self.ctrl.game else chess.WHITE
 
+    def board(self):
+        """The board on his screen: the practice board when it is open, else the game."""
+        p = self.ctrl.practice.now
+        return p["board"] if p else self.ctrl.board
+
     # Tools ----------------------------------------------------------------
     def see_board(self):
         c = self.ctrl
         with c.lock:
+            p = c.practice.now
+            if p:
+                b = p["board"].copy()
+                self.remember(p["start"], b.move_stack)
+                self.remember(b)
+                return (f"The practice board is on his screen. {p['source']}. Goal: {p['goal']}\nHe has {'White' if p['me'] else 'Black'}, against Stockfish.\n{describe(b)}\n"
+                        f"Moves so far: {p['start'].variation_san(b.move_stack) if b.move_stack else 'none'}\n{p['note']}").strip()
             if not c.game:
                 return "No game has been started yet."
             b, me, st = c.board.copy(stack=False), c.me, c.state()
@@ -89,7 +104,7 @@ class Toolbox:
     def analyse(self, moves="", fen=""):
         try:
             with self.ctrl.lock:
-                b = chess.Board(fen) if fen else self.ctrl.board.copy(stack=False)
+                b = chess.Board(fen) if fen else self.board().copy(stack=False)
         except ValueError:
             raise ToolError("That FEN is not valid.")
         if not b.is_valid():
@@ -138,14 +153,55 @@ class Toolbox:
         self.remember(line)
         return (f"Game {m['game_id']}, move {s['move_no']}, mistake {m['id']}.\n{describe(b)}\nHe played {s['played_san']}. {m['fact']}\n"
                 f"The review shows {s['better_san']} as the better move, with the line {s['better_line']}. " + (f"It tells him: {m['why']}" if m["why"] else "")
-                + "\nTo analyse this position, give its FEN. mark_board draws on the live game.")
+                + "\nTo analyse this position, give its FEN. mark_board draws on the live game or the practice board.")
+
+    # Practice board --------------------------------------------------------
+    def practise(self, act, *a, **kw):
+        try:
+            act(*a, **kw)
+        except (Refused, ValueError) as e:
+            raise ToolError(str(e))
+        return self.see_board()
+
+    def show_position(self, goal, mistake=0, game=0, ply=0, fen="", mate_in=0):
+        c, p = self.ctrl, self.ctrl.practice
+        if c.active() and not self.in_review and not p.now:
+            raise ToolError("He is in the middle of a game. The practice board opens in reviews and between games.")
+        if mistake:
+            m = c.store.one("SELECT * FROM mistakes WHERE id=?", mistake)
+            if not m:
+                raise ToolError(f"There is no mistake {mistake}.")
+            game, ply = m["game_id"], m["ply"]
+        if game:
+            def act():
+                board, me = p.recorded(game, ply)
+                p.open(goal, board, f"Game {game}, move {board.fullmove_number}", me, mate_in, game, ply)
+            return self.practise(act)
+        try:
+            board = chess.Board(fen)
+        except ValueError:
+            raise ToolError("Give a mistake, a game and ply, or a valid FEN.")
+        return self.practise(p.open, goal, board, "Made-up position", None, mate_in)
+
+    def play_moves(self, moves):
+        return self.practise(self.ctrl.practice.watch, moves)
+
+    def step_back(self, to_start=False):
+        return self.practise(self.ctrl.practice.back, to_start)
+
+    def save_moment(self, ply, kind, title, text, line, goal="", mate_in=0):
+        try:
+            better = study.save(self.ctrl, self.studying, ply, kind, title, text, line, goal, mate_in)
+        except ValueError as e:
+            raise ToolError(f"Not saved. {e}")
+        return f"Saved, with {better} as the move to show."
 
     def query_history(self, sql):
         """Read anything in the record. Moves and positions in the answer count as shown to the coach."""
         try:
             names, rows, more = self.ctrl.store.read(sql)
         except sqlite3.Error as e:
-            raise ToolError(f"{e}. Only a single SELECT on games, moves and mistakes is possible, and it must finish in {READ_SECONDS} seconds.")
+            raise ToolError(f"{e}. Only a single SELECT on games, moves, mistakes and tries is possible, and it must finish in {READ_SECONDS} seconds.")
         lines = ["\t".join(names)] + ["\t".join("" if v is None else str(v) for v in r) for r in rows]
         text = "\n".join(lines)
         if len(text) > ANSWER_MAX:
@@ -161,9 +217,9 @@ class Toolbox:
     def find_mistakes(self, theme="", limit=5):
         if theme and theme not in cl.THEMES:
             raise ToolError("theme must be one of: " + ", ".join(cl.THEMES))
-        q = "SELECT m.*, g.started FROM mistakes m JOIN games g ON g.id=m.game_id {} ORDER BY m.id DESC LIMIT ?"
+        q = "SELECT m.*, g.started FROM mistakes m JOIN games g ON g.id=m.game_id WHERE kind<>'opponent' {} ORDER BY m.id DESC LIMIT ?"
         n = max(1, min(int(limit), 10))
-        rows = self.ctrl.store.rows(q.format("WHERE theme=?"), theme, n) if theme else self.ctrl.store.rows(q.format(""), n)
+        rows = self.ctrl.store.rows(q.format("AND theme=?"), theme, n) if theme else self.ctrl.store.rows(q.format(""), n)
         out = []
         for r in rows:
             b, played, best = chess.Board(r["fen"]), chess.Move.from_uci(r["played"]), chess.Move.from_uci(r["best"])
@@ -185,7 +241,7 @@ class Toolbox:
                     to = chess.parse_square(m["to"]) if shape == "arrow" else None
                 except (ValueError, KeyError):
                     raise ToolError("Squares look like e4. An arrow needs both square and to.")
-                p, name = c.board.piece_at(sq), m["square"]
+                p, name = self.board().piece_at(sq), m["square"]
                 real = f"{'white' if p.color else 'black'} {chess.piece_name(p.piece_type)}" if p else "empty"
                 if shape == "circle" and p and not m.get("piece"):
                     raise ToolError(f"Say which piece you mean when you circle one. {name} holds a {real}.")

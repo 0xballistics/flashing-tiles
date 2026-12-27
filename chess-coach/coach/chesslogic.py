@@ -1,5 +1,6 @@
 """Exact chess facts computed in code: material, mistake themes, hints."""
 import math
+import re
 
 import chess
 
@@ -9,6 +10,7 @@ THEMES = {
     "allowed_mate": "Allowed checkmate in one",
     "hung_piece": "Left a piece to be taken",
     "missed_capture": "Missed winning material",
+    "missed_tactic": "Missed a better move",
     "other": "Other mistake",
 }
 NAMED = [t for t in THEMES if t != "other"]
@@ -60,6 +62,24 @@ def mates_in_one(board):
     return out
 
 
+def mate_in_two(board):
+    """A move after which every reply allows mate in one, with one such line. Exact, unlike a quick engine search."""
+    for m in sorted(board.legal_moves, key=board.gives_check, reverse=True):
+        b, line = board.copy(stack=False), None
+        b.push(m)
+        for reply in b.legal_moves:
+            c = b.copy(stack=False)
+            c.push(reply)
+            mates = mates_in_one(c)
+            if not mates:
+                break
+            line = line or [m, reply, mates[0]]
+        else:
+            if line:
+                return line
+    return None
+
+
 def phase(board):
     heavy = sum(VALUE[p.piece_type] for p in board.piece_map().values() if p.piece_type != chess.PAWN)
     if heavy <= 26:
@@ -69,6 +89,20 @@ def phase(board):
 
 def where(board, square):
     return f"{chess.piece_name(board.piece_type_at(square))} on {chess.square_name(square)}"
+
+
+def parse_line(board, text):
+    """Moves in standard notation, such as "21. Nxe5 dxe5 22. Rxe5+", played from this position."""
+    b, out = board.copy(stack=False), []
+    for san in re.sub(r"\d+\s*\.+", " ", text).replace(",", " ").split():
+        try:
+            out.append(b.parse_san(san))
+        except ValueError:
+            raise ValueError(f"{san} is not legal at that point in the line.")
+        b.push(out[-1])
+    if not out:
+        raise ValueError("The line is empty.")
+    return out
 
 
 def classify(before, move, best, cp_loss, drop):

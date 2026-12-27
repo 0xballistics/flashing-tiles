@@ -67,14 +67,16 @@ Anything sent about an older revision is refused.
 ## The coach
 
 - Sonnet sits beside you during a game, and a button in the chat switches to Opus. Reviews, and the study after each game, always use Opus.
-- You can write to it during a review. It knows which mistake is on your screen.
+- You can write to it during a review. It knows which moment is on your screen.
+- After each game, Opus studies every move beside Stockfish's best lines. It picks the moments for the review: mistakes, better moves you missed, and what your opponent was up to. Stockfish and the record check each one before it is saved. This runs beside the chat. Older games have a button for it.
+- "Play it", or asking the coach to show you, opens a practice board where you play the position against Stockfish. The coach sees your moves and can step back or play a line for you to watch. These moves are kept apart from your games.
 - It is one continuing conversation, run by the Claude Agent SDK. The SDK saves it, resumes it after a restart, and shortens it when it gets long.
 - It keeps notes about you in `data/coach/CLAUDE.md`. You can edit that file, and the coach will notice.
 - What it is told to do is in `coach/rules.md`, in plain words. Edit it, then run `docker compose restart coach`.
 - It sees every move, with the time you took and what the move cost, and decides whether to speak. The line under the chat shows the last move it has seen.
 - It can read the record of every game you have played, so it can find patterns over any span. It has read access only.
 - Unasked messages that name a move or piece position the app cannot confirm are not shown.
-- It can use seven tools and nothing else: see the board, analyse with Stockfish, query the game history, read your statistics, look up your mistakes, mark the board and update its notes. It has no shell, web or file access.
+- It can see the board, analyse with Stockfish, query the game history, read your statistics, look up your mistakes, run the practice board, mark the board and update its notes. Nothing else. It has no shell, web or file access.
 - To start over, stop the app and delete `data/coach`.
 
 ## What does what
@@ -84,6 +86,8 @@ Anything sent about an older revision is refused.
 | `coach/agent.py` | Connects the Agent SDK to the chat panel. |
 | `coach/rules.md` | The coach's instructions |
 | `coach/explain.py`, `explain.md` | Picks the move a mistake is best learned from, among Stockfish's good moves, and explains it |
+| `coach/practice.py` | The practice board |
+| `coach/study.py`, `study.md` | The study of a finished game |
 | `coach/tools.py` | The coach's tools |
 | `coach/game.py` | Owns the position. Only legal moves get through |
 | `coach/physical.py` | What the board should show against what it sees |

@@ -11,6 +11,7 @@ from . import opponents as opp
 from .explain import explain
 from .llm import LLM, describe, schema
 from .physical import BoardLink, Refused
+from .practice import Practice
 
 
 class Rejected(Refused):
@@ -32,7 +33,7 @@ class Controller:
         self.marks, self.marks_id, self.notify = [], 0, lambda kind, text: None
         self.went_on, self.background, self.seq, self.listeners = False, False, 0, set()
         self.teacher, self.notes = LLM(opponents.llm.budget, "COACH"), lambda: ""
-        self.link = BoardLink(self)
+        self.link, self.practice = BoardLink(self), Practice(self)
         self.resume()
 
     def touch(self):
@@ -113,7 +114,7 @@ class Controller:
                 "check": b.is_check(), "moves": sans, "feedback": self.feedback, "say": self.say, "marks": self.marks, "marks_id": self.marks_id,
                 "can_take_back": self.active() and any(self.is_mine(i) for i in range(len(b.move_stack))),
                 "llm": {"on": self.llm.on, "model": self.llm.model},
-                "phase": self.phase(), "rev": self.version, "seq": self.seq, "board": self.link.state(),
+                "phase": self.phase(), "rev": self.version, "seq": self.seq, "board": self.link.state(), "practice": self.practice.state(),
                 "opponent": self.opponent_name(), "choices": self.opponents.choices()}
 
     def opponent_name(self):
@@ -141,6 +142,7 @@ class Controller:
                                     start_fen=fen)
             self.game = self.store.one("SELECT * FROM games WHERE id=?", gid)
             self.board, self.feedback, self.say, self.last_boards, self.known = chess.Board(fen), None, None, [], []
+            self.practice.close()
             self.changed()
             self.clock = time.time()
             self.notify("new", f"A new game started. The player has {color}. Opponent: {self.opponent_name()}. "
@@ -346,7 +348,7 @@ class Controller:
         if not g:
             raise Rejected("No such game.")
         n = self.store.one("SELECT count(*) n FROM moves WHERE game_id=? AND by_player=1 AND undone=0", gid)["n"]
-        ms = self.store.rows("SELECT * FROM mistakes WHERE game_id=? ORDER BY win_drop DESC LIMIT 5", gid)
+        ms = self.store.rows("SELECT * FROM mistakes WHERE game_id=? ORDER BY win_drop DESC" + ("" if g["studied"] else " LIMIT 5"), gid)
         ms = [self.shown(m) for m in ms]
         total = self.store.one("SELECT count(*) n FROM mistakes WHERE game_id=?", gid)["n"]
         return {"game": g, "name": opp.name(g["opponent"], g["level"], self.llm.model), "moves": n, "mistakes": sorted(ms, key=lambda m: m["ply"]), "total": total}
@@ -355,7 +357,7 @@ class Controller:
         """A mistake as the review shows it. `better` is the move to learn from, or Stockfish's first choice until one is picked."""
         b, better = chess.Board(m["fen"]), m["teach"] or m["best"]
         return {**m, "played_san": b.san(chess.Move.from_uci(m["played"])), "better": better, "better_san": b.san(chess.Move.from_uci(better)),
-                "better_line": m["teach_line"] or m["best_line"], "label": cl.THEMES[m["theme"]], "move_no": b.fullmove_number}
+                "better_line": m["teach_line"] or m["best_line"], "label": m["title"] or cl.THEMES.get(m["theme"], ""), "move_no": b.fullmove_number}
 
     def explain(self, mid):
         """Pick the move to learn from and say why, once per mistake. Without a model the mistake comes back unchanged."""
@@ -377,6 +379,14 @@ class Controller:
         return {"id": m["id"], "fen": m["fen"], "turn": "white" if b.turn else "black", "dests": dests,
                 "check": b.is_check(), "label": cl.THEMES[m["theme"]], "step": m["step"], "early": early}
 
+    def keeps(self, board, move, m):
+        """Whether a move is as good as what he missed: the mate if there was one, else about the best."""
+        after = board.copy(stack=False)
+        after.push(move)
+        if m["mate_in"]:
+            return after.is_checkmate() or bool(self.engine.mated(after, m["mate_in"] - 1))
+        return self.engine.judge(board, move)["loss"] <= 100
+
     def attempt(self, mid, uci):
         m = self.store.one("SELECT * FROM mistakes WHERE id=?", mid)
         if not m:
@@ -390,6 +400,8 @@ class Controller:
             raise Rejected("That move is not legal.")
         if m["theme"] == "missed_mate":
             ok = move in cl.mates_in_one(b)
+        elif m["kind"] == "missed":   # there was something special here, so an ordinary good move is not enough
+            ok = self.keeps(b, move, m)
         else:
             j = self.engine.judge(b, move)
             drop = cl.win_pct(j["cp_best"]) - cl.win_pct(j["cp"])
